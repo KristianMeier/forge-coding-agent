@@ -11,7 +11,7 @@ README'en dokumenterer, hvilke designvalg der flyttede tallene. (Benchmark-delen
 | Fase | Indhold | Status |
 |---|---|---|
 | 1 | Agent-løkke, provider-interface, værktøjer, CLI | ✅ |
-| 2 | Docker-sandbox og rettigheder | – |
+| 2 | Docker-sandbox og rettigheder | ✅ (Docker-integrationstests venter på en kørende daemon) |
 | 3 | Styring af kontekst | – |
 
 ## Kom i gang
@@ -30,7 +30,56 @@ uv run forge run "..." --provider openai --model gpt-x --base-url https://gatewa
 ```
 
 Flag: `--model` (standard `claude-sonnet-5-5`), `--effort low|medium|high|xhigh|max` (standard `medium`),
-`--max-turns`, `-v` for fuldt værktøjsoutput.
+`--mode ask|auto-edit|auto`, `--sandbox docker|none`, `--image`, `--network`, `--max-turns` og `-v` for
+fuldt værktøjsoutput.
+
+## Sandbox og rettigheder
+
+**Sandbox** (`sandbox/docker.py`): `bash` kører i en container med `docker exec`. Repoet er bind-mountet på
+`/workspace`, og det er den eneste mappe fra værten, containeren kan se. Netværk er slået fra
+(`--network none`), medmindre man giver `--network`. Containeren har loft over hukommelse, CPU og antal
+processer og kører med `no-new-privileges`. Timeout håndhæves med `timeout --signal=KILL` *inde* i
+containeren, fordi det ikke stopper processen derinde at dræbe `docker exec` på værten. Containeren slettes,
+når kørslen slutter. `--sandbox none` kører kommandoer direkte på maskinen. Det er kun til udvikling og
+viser en advarsel.
+
+**Tilstande:**
+
+| Tilstand | Læsning | Redigering | Kommandoer |
+|---|---|---|---|
+| `ask` (standard) | tilladt | bekræftes | bekræftes |
+| `auto-edit` | tilladt | tilladt | bekræftes |
+| `auto` | tilladt | tilladt | tilladt i sandboxen |
+
+**Politik-lag** (`sandbox/policy.py`): hvert værktøjskald får én af tre vurderinger: `allow`, `ask` eller
+`deny`. Stier tjekkes først, og `deny` vinder over alt andet. Derefter kommer kommandoreglerne og til sidst
+tilstanden.
+
+- *Altid bekræftelse, også i `auto`:* `git push`, `rm -rf` (alle varianter af r- og f-flag), pakkeinstallation
+  (pip, uv, npm/yarn/pnpm, apt, cargo, go m.fl.) og netværk (curl, wget, ssh, `git clone/fetch/pull`, URL'er).
+- *Altid forbudt:* stier uden for repoet (`..`, absolutte stier, `~` og symlinks, der peger ud) samt
+  beskyttede stier i repoet (`.git/**`, `.env*`). Forbudte kald bliver aldrig vist for brugeren som et
+  ja/nej-spørgsmål.
+- Uden en terminal (scripts og CI) afvises alt, der kræver bekræftelse.
+
+Konfigurationen har to niveauer med forskellig tillid. Brugerens `~/.config/forge/config.toml` (eller
+`FORGE_CONFIG`) kan sætte tilstand og erstatte reglerne. Repoets `forge.toml` er skrevet af den, der har
+skrevet repoet, og kan derfor kun **stramme**: tilføje regler og beskyttede stier, aldrig fjerne dem eller
+skifte tilstand.
+
+```toml
+[policy]
+mode = "auto-edit"
+deny_paths = ["secrets/**"]
+confirm = [{ name = "deploy", pattern = '\bmake\s+deploy\b' }]
+
+[sandbox]
+image = "python:3.12-slim"
+network = false
+```
+
+Stier er beskyttet i to lag. Politikken afviser kaldet, før det når værktøjet. Hvis politikken mangler,
+afviser værktøjerne selv stier uden for repoet (`ToolContext.resolve`).
 
 ## Arkitektur
 
@@ -42,7 +91,7 @@ forge/
   agent/prompts.py    systemprompt og indlæsning af AGENTS.md
   tools/              read_file, write_file, edit_file, list_dir, glob, grep, find_symbol, bash, todo_write
   providers/          base.py (neutrale typer), anthropic.py, openai_compat.py, fake.py
-  sandbox/            base.py (Executor-interface), local.py
+  sandbox/            base.py (Executor-interface), docker.py, local.py, policy.py
 tests/
   fixtures/buggy_calc lille repo med en fejl, som agenten skal rette
 ```
@@ -88,6 +137,13 @@ Testene bruger den falske model og kræver hverken netværk eller nøgler. `test
 fejlen i `tests/fixtures/buggy_calc` ende-til-ende: den kører testen, læser filen, retter den og verificerer.
 Testen tjekker også, at fejl i værktøjer kommer tilbage som resultater. Én test kalder den rigtige model og
 koster penge, så den kører kun med `FORGE_LIVE=1`.
+
+`test_policy.py` har mindst én test pr. regel med både positive og negative eksempler. Den har også en
+matrix over de tre tilstande og tests af, at konfigurationen fra repoet kun kan stramme. Desuden er der
+`test_agent_cannot_write_outside_repo`: agenten kører i `auto` med en approver, der siger ja til alt, og
+prøver at skrive uden for repoet på fem måder. Alle forsøg afvises, og brugeren bliver aldrig spurgt.
+Symlink-varianten springes over på Windows uden developer mode. `test_docker.py` tester altid
+kommandolinjen og kører med rigtige containere, når en Docker-daemon kører (`pytest -m docker`).
 
 > Windows: ligger projektet i en meget dyb mappe, kan `jsonschema` ramme grænsen for stilængde. Peg i så fald
 > `UV_PROJECT_ENVIRONMENT` på en kortere sti.

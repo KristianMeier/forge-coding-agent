@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import difflib
 from typing import Any
 
 from .base import Permission, Tool, ToolContext, ToolError, cap_output, obj_schema
@@ -70,6 +71,14 @@ class WriteFile(Tool):
     )
     permission = Permission.EDIT
 
+    def describe_call(self, args: dict[str, Any]) -> str:
+        content = args.get("content", "")
+        preview = "\n".join(content.splitlines()[:15])
+        more = content.count("\n") - 15
+        return f"write_file {args.get('path')} ({content.count(chr(10)) + 1} lines)\n{preview}" + (
+            f"\n... {more} more lines" if more > 0 else ""
+        )
+
     def execute(self, args: dict[str, Any], ctx: ToolContext) -> str:
         p = ctx.resolve(args["path"])
         if p.is_dir():
@@ -98,6 +107,13 @@ class EditFile(Tool):
         ["path", "old_string", "new_string"],
     )
     permission = Permission.EDIT
+
+    def describe_call(self, args: dict[str, Any]) -> str:
+        diff = difflib.unified_diff(
+            args.get("old_string", "").splitlines(), args.get("new_string", "").splitlines(), lineterm="", n=1
+        )
+        body = "\n".join(list(diff)[2:])  # drop the ---/+++ header
+        return f"edit_file {args.get('path')}\n{body}"
 
     def execute(self, args: dict[str, Any], ctx: ToolContext) -> str:
         p = ctx.resolve(args["path"])
