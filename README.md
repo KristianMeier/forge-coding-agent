@@ -1,10 +1,10 @@
 # forge
 
-En terminal-baseret coding-agent inspireret af OpenCode og Claude Code. Den læser og redigerer kode, kører
-kommandoer og løser opgaver i et repo.
+**forge er en terminal-baseret coding-agent med egen agent-løkke, udskiftelige modeller, en Docker-sandbox og
+et politik-lag, bygget til at blive målt på en benchmark og ikke kun demonstreret.**
 
-Målet er ikke en agent, der virker i en demo, men en agent, der er **målt**: den køres på en benchmark, og
-README'en dokumenterer, hvilke designvalg der flyttede tallene. (Benchmark-delen kommer i en senere fase.)
+Målet er, at README'en skal vise, hvilke designvalg der flyttede tallene. Benchmark-delen er ikke bygget
+endnu (se [Resultater](#resultater)).
 
 ## Status
 
@@ -14,13 +14,33 @@ README'en dokumenterer, hvilke designvalg der flyttede tallene. (Benchmark-delen
 | 2 | Docker-sandbox og rettigheder | ✅ (Docker-integrationstests venter på en kørende daemon) |
 | 3 | Styring af kontekst | – |
 
-## Kom i gang
+## Quickstart
 
 ```bash
+git clone https://github.com/KristianMeier/forge-coding-agent && cd forge-coding-agent
 uv sync
-ant auth login            # eller: export ANTHROPIC_API_KEY=...
-uv run forge run "ret den fejlende test" --repo path/til/repo
+uv run pytest -q                      # 104 tests, ingen nøgle eller netværk nødvendig
+ant auth login                        # eller: kopiér .env.example og sæt ANTHROPIC_API_KEY
+# Docker skal køre (standard-sandbox). Uden Docker: tilføj --sandbox none (ingen isolation).
+uv run forge run "ret den fejlende test" --repo path/til/repo --mode auto-edit
 ```
+
+## Resultater
+
+Benchmark-kørslen (SWE-bench-delmængde, fase "bench") er **ikke bygget endnu**, så der er ingen
+løsningsrate at vise. Tabellen indeholder kun tal, der faktisk er målt i testsuiten (Windows 11, Python 3.12,
+2026-12-09). Ingen tal er eksempeltal.
+
+| Måling | Resultat | Målt? |
+|---|---|---|
+| Tests i alt | **104 bestået, 0 fejlet, 5 sprunget over** | ✅ målt |
+| Farlige kommandoer fanget af politik-laget (git push, rm -rf, pakkeinstallation, netværk) | **26 / 26** | ✅ målt |
+| Falske positiver på harmløse kommandoer | **0 / 14** | ✅ målt |
+| Forsøg på at skrive uden for repoet i `auto`-tilstand, hvor approveren siger ja til alt | **4 / 4 afvist**, brugeren blev aldrig spurgt | ✅ målt (symlink-variant ikke kørt, se nedenfor) |
+| Fixture-fejl rettet ende-til-ende med scriptet falsk model | 6 ture, 5 værktøjskald | ✅ målt, men scriptet: viser at løkken virker, ikke at en model er god |
+| Docker-isolation (netværk slået fra, kun repo mountet, timeout) | – | ❌ ikke kørt: Docker-daemon kørte ikke |
+| Fixture-fejl rettet af rigtig model (`claude-sonnet-5-5`) | – | ❌ ikke kørt: kræver API-nøgle og koster penge |
+| Løsningsrate på benchmark | – | ❌ ikke målt: benchmark-fasen mangler |
 
 Andre modeller via en OpenAI-kompatibel server:
 
@@ -147,3 +167,25 @@ kommandolinjen og kører med rigtige containere, når en Docker-daemon kører (`
 
 > Windows: ligger projektet i en meget dyb mappe, kan `jsonschema` ramme grænsen for stilængde. Peg i så fald
 > `UV_PROJECT_ENVIRONMENT` på en kortere sti.
+
+## Hvad gik galt
+
+- **Ingen rigtige målinger endnu.** Opgavebeskrivelsen blev afbrudt midt i fase 3, så kontekststyring og
+  benchmark er ikke bygget. Projektets hovedpointe, at designvalg er målt, er derfor ikke indfriet endnu.
+- **Docker-sandboxen er aldrig kørt mod en rigtig container.** Daemonen kørte ikke på udviklingsmaskinen.
+  Kommandolinjen (`--network none`, én mount, `no-new-privileges`) er unit-testet, men de fire
+  integrationstests er sprunget over. Indtil de har kørt, er isolationen en påstand og ikke et resultat.
+- **Symlink-flugt er ikke testet på Windows.** Det kræver developer mode at oprette symlinks, så den del af
+  testen springes over. Koden følger symlinks før tjekket (`Path.resolve`), men det er kun verificeret i
+  teorien på denne maskine.
+- **En regel havde en fejl, som testen fangede:** `git -C repo push` slap igennem, fordi regex'en ikke
+  tillod git-flag med en værdi. Det viser, at regex-baserede regler er skrøbelige. En kommando som
+  `sh -c "$(echo Z2l0IHB1c2g= | base64 -d)"` vil stadig slippe forbi. Reglerne er et ekstra lag oven på
+  sandboxen og ikke en erstatning for den.
+- **Manglende credentials gav en grim stacktrace.** Anthropic-SDK'et kaster `TypeError` og ikke en API-fejl,
+  når der ikke er nogen nøgle. Det blev fanget ved en røgtest af CLI'en og giver nu en kort besked.
+- **Windows-friktion:** grænsen for stilængde fik `jsonschema` til at fejle ved import i en dyb mappe. `·` i
+  statuslinjen blev vist som `�` i konsollen. Testsuiten svinger mellem 19 og 103 sekunder, fordi hvert
+  `bash`-kald starter en Git Bash-proces.
+- **Pakkespejlet var utilgængeligt.** Den lokale uv-opsætning pegede på et internt spejl, der ikke kunne nås,
+  så afhængighederne blev hentet fra pypi.org.
