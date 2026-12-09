@@ -11,6 +11,7 @@ from rich.console import Console
 from rich.markup import escape
 from rich.prompt import Confirm
 
+from .agent.context import ContextManager, default_budget
 from .agent.loop import Agent
 from .agent.prompts import build_system_prompt
 from .providers import ProviderError, make_provider
@@ -42,6 +43,11 @@ def build_parser() -> argparse.ArgumentParser:
     run.add_argument("--image", default=None, help=f"sandbox image (default {DEFAULT_IMAGE})")
     run.add_argument("--network", action="store_true", help="give the sandbox network access (off by default)")
     run.add_argument("--max-turns", type=int, default=60)
+    run.add_argument("--context-budget", type=int, default=None,
+                     help="tokens the conversation may use before it is compacted "
+                          "(default: 200,000, or 100,000 for claude-haiku-5-5, capped at the model's window)")
+    run.add_argument("--compact-at", type=float, default=0.8,
+                     help="compact when the context passes this fraction of the budget (default 0.8)")
     run.add_argument("-v", "--verbose", action="store_true", help="show full tool output")
     return p
 
@@ -103,6 +109,7 @@ def cmd_run(args: argparse.Namespace) -> int:
     renderer = RichRenderer(console=console, verbose=args.verbose)
     console.print(f"[dim]forge | {provider.name}/{provider.model} | mode {policy.mode.value} | "
                   f"sandbox {executor.name}{' +net' if executor.network else ''}[/]")
+    budget = args.context_budget or default_budget(provider.model)
     agent = Agent(
         provider,
         default_tools(),
@@ -111,6 +118,7 @@ def cmd_run(args: argparse.Namespace) -> int:
         gate=PermissionGate(policy, root, make_approver(console)),
         max_turns=args.max_turns,
         on_event=renderer,
+        context=ContextManager(budget, compact_at=args.compact_at),
     )
     try:
         result = agent.run(args.task)

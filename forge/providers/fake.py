@@ -53,8 +53,17 @@ class FakeProvider(Provider):
     name = "fake"
     model = "fake"
 
-    def __init__(self, script: list[ScriptItem]) -> None:
+    def __init__(
+        self,
+        script: list[ScriptItem],
+        prompt_tokens: Callable[[str, list[Message]], int] | None = None,
+        model: str = "fake",
+    ) -> None:
+        """``prompt_tokens`` lets a test decide what the fake reports as the
+        prompt size of each request (default: a flat 10)."""
         self.script = list(script)
+        self.prompt_tokens = prompt_tokens
+        self.model = model
         self.requests: list[list[Message]] = []  # what the loop sent, for assertions
         self.systems: list[str] = []
 
@@ -75,4 +84,5 @@ class FakeProvider(Provider):
             if on_event:
                 on_event(StreamEvent("tool_use_start", tool_name=name))
         stop = step.stop_reason or ("tool_use" if step.calls else "end_turn")
-        return Turn(Message("assistant", content), stop, Usage(input_tokens=10, output_tokens=5))  # type: ignore[arg-type]
+        prompt = self.prompt_tokens(system, messages) if self.prompt_tokens else 10
+        return Turn(Message("assistant", content), stop, Usage(input_tokens=prompt, output_tokens=5))  # type: ignore[arg-type]

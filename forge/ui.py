@@ -40,6 +40,12 @@ class RichRenderer:
                 c.print(f"  [{style}]{escape(line[:200])}[/]")
             if len(shown) < len(lines):
                 c.print(f"  [dim]... {len(lines) - len(shown)} more lines[/]")
+        elif ev.kind == "context":
+            if self.verbose:
+                self._end_text()
+                d = ev.data
+                c.print(f"[dim]context ~{d['tokens']:,} / {d['budget']:,} tokens "
+                        f"({d['tokens'] / max(d['budget'], 1):.0%}; compacts at {d['threshold']:,})[/]")
         elif ev.kind == "notice":
             self._end_text()
             c.print(f"[yellow]! {escape(ev.data['text'])}[/]")
@@ -54,5 +60,7 @@ class RichRenderer:
             f"{u.input_tokens + u.cache_read_input_tokens + u.cache_creation_input_tokens:,} in / "
             f"{u.output_tokens:,} out tokens (cache read {u.cache_read_input_tokens:,}), {r.seconds:.1f}s"
         )
+        if r.peak_context or r.compactions:
+            c.print(f"[dim]largest prompt {r.peak_context:,} tokens, {r.compactions} compaction(s)[/]")
         if r.error:
             c.print(f"[red]{escape(r.error)}[/]")

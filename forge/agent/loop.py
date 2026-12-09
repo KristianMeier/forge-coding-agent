@@ -23,6 +23,7 @@ from ..providers.base import (
     Usage,
 )
 from ..tools.base import Tool, ToolContext, ToolError
+from .context import COMPACT_PROMPT, ContextManager, default_budget, extract_summary, fallback_summary, resume_message
 
 
 @dataclass
@@ -41,7 +42,7 @@ def allow_all(tool: Tool, args: dict[str, Any]) -> Decision:
 
 @dataclass
 class AgentEvent:
-    kind: Literal["text", "tool_call", "tool_result", "turn", "notice"]
+    kind: Literal["text", "tool_call", "tool_result", "turn", "notice", "context"]
     data: dict[str, Any] = field(default_factory=dict)
 
 
@@ -57,6 +58,8 @@ class RunResult:
     usage: Usage
     seconds: float
     error: str = ""
+    compactions: int = 0
+    peak_context: int = 0  # largest prompt the provider reported, in tokens
 
 
 class Agent:
@@ -72,6 +75,7 @@ class Agent:
         gate: Gate = allow_all,
         max_turns: int = 60,
         on_event: Callable[[AgentEvent], None] | None = None,
+        context: ContextManager | None = None,
     ) -> None:
         self.provider = provider
         self.tools = {t.name: t for t in tools}
@@ -80,9 +84,11 @@ class Agent:
         self.gate = gate
         self.max_turns = max_turns
         self.on_event = on_event or (lambda e: None)
+        self.context = context or ContextManager(default_budget(provider.model))
         self.messages: list[Message] = []
         self.usage = Usage()
         self.tool_calls = 0
+        self.task = ""
 
     # ------------------------------------------------------------------
     def _emit(self, kind, **data) -> None:
@@ -92,21 +98,37 @@ class Agent:
         if ev.kind == "text":
             self._emit("text", text=ev.text)
 
+    def _append(self, msg: Message, at_least: int = 0) -> None:
+        self.messages.append(msg)
+        self.context.count(msg, at_least)
+
+    def message_tokens(self) -> list[tuple[str, int, bool]]:
+        """(role, tokens, measured) for every message in the current history."""
+        return [(m.role, (c := self.context.count(m)).tokens, c.measured) for m in self.messages]
+
     def run(self, task: str) -> RunResult:
         start = time.monotonic()
-        self.messages.append(Message("user", [TextBlock(task)]))
+        self.task = task
+        self._append(Message("user", [TextBlock(task)]))
         specs = [t.spec() for t in self.tools.values()]
         malformed = continuations = 0
         turns = 0
 
         def result(status: Status, text: str = "", error: str = "") -> RunResult:
-            return RunResult(status, text, turns, self.tool_calls, self.usage, time.monotonic() - start, error)
+            return RunResult(status, text, turns, self.tool_calls, self.usage, time.monotonic() - start, error,
+                             self.context.compactions, self.context.peak)
 
         while turns < self.max_turns:
             turns += 1
             self._emit("turn", n=turns)
+            if self.context.should_compact(self.messages, self.system, specs):
+                try:
+                    self._compact(specs)
+                except KeyboardInterrupt:
+                    return result("interrupted")
+            sent = list(self.messages)
             try:
-                turn = self.provider.complete(self.system, self.messages, specs, on_event=self._stream)
+                turn = self.provider.complete(self.system, sent, specs, on_event=self._stream)
             except MalformedToolInput as e:
                 malformed += 1
                 if malformed > self.MAX_MALFORMED_RETRIES:
@@ -118,8 +140,11 @@ class Agent:
             except KeyboardInterrupt:
                 return result("interrupted")
             malformed = 0
-            self.messages.append(turn.message)
+            self.context.record_request(sent, turn.usage)
+            self._append(turn.message, at_least=turn.usage.output_tokens)
             self.usage += turn.usage
+            self._emit("context", tokens=self.context.projected(self.messages), budget=self.context.budget,
+                       threshold=self.context.threshold)
 
             if turn.stop_reason == "refusal":
                 return result("refused", turn.message.text, "the model declined the request")
@@ -128,7 +153,7 @@ class Agent:
             if not uses:
                 if turn.stop_reason == "max_tokens" and continuations < self.MAX_CONTINUATIONS:
                     continuations += 1
-                    self.messages.append(Message("user", [TextBlock("Your reply was cut off. Continue where you stopped.")]))
+                    self._append(Message("user", [TextBlock("Your reply was cut off. Continue where you stopped.")]))
                     continue
                 return result("done", turn.message.text)
 
@@ -144,14 +169,41 @@ class Agent:
                     results = [self._run_tool(u) for u in uses]
                 except KeyboardInterrupt:
                     results = [ToolResultBlock(u.id, "interrupted by the user", True) for u in uses]
-                    self.messages.append(Message("user", results))
+                    self._append(Message("user", results))
                     return result("interrupted")
             # All results for one assistant turn go back in a single user message.
-            self.messages.append(Message("user", results))
+            self._append(Message("user", results))
 
         return result("max_turns", error=f"stopped after {self.max_turns} turns")
 
     # ------------------------------------------------------------------
+    def _compact(self, specs) -> None:
+        """Summarize the history and continue from one message (see context.py).
+
+        The summary request is the normal conversation plus one instruction,
+        appended to the last user message, so it reuses the prompt cache and
+        keeps every replayed thinking block valid."""
+        before = self.context.projected(self.messages, self.system, specs)
+        last = self.messages[-1]
+        request = self.messages[:-1] + [Message("user", [*last.content, TextBlock(COMPACT_PROMPT)])]
+        self._emit("notice", text=f"context at ~{before:,} tokens (budget {self.context.budget:,}); compacting")
+        summary = None
+        try:
+            turn = self.provider.complete(self.system, request, specs)
+            self.usage += turn.usage
+            if not turn.message.tool_uses and turn.stop_reason != "refusal":
+                summary = extract_summary(turn.message.text)
+        except ProviderError as e:
+            self._emit("notice", text=f"summary request failed ({e}); using an automatic record instead")
+        if summary is None:
+            summary = fallback_summary(self.messages)
+        todos = list(getattr(self.ctx, "todos", None) or [])
+        self.messages = []
+        self.context.reset()
+        self._append(resume_message(self.task, summary, todos))
+        after = self.context.projected(self.messages, self.system, specs)
+        self._emit("notice", text=f"compacted: ~{before:,} -> ~{after:,} tokens")
+
     def _run_tool(self, use: ToolUseBlock) -> ToolResultBlock:
         self.tool_calls += 1
         tool = self.tools.get(use.name)
@@ -169,5 +221,6 @@ class Agent:
                 content, is_error = str(e), True
             except Exception as e:  # noqa: BLE001 - a tool bug must never kill the loop
                 content, is_error = f"internal error in {use.name}: {type(e).__name__}: {e}", True
+        content = self.context.fit_tool_result(content)
         self._emit("tool_result", id=use.id, name=use.name, content=content, is_error=is_error)
         return ToolResultBlock(use.id, content, is_error)

@@ -27,7 +27,8 @@ class ReadFile(Tool):
     name = "read_file"
     description = (
         "Read a text file from the repository. Lines are numbered (N|line). "
-        "Use start_line/end_line (1-based, inclusive) to read part of a large file. "
+        "Use start_line/end_line (1-based, inclusive) to read part of a large file; a file too large to show "
+        "whole comes back as an outline of its definitions plus the first lines. "
         "Always read a file before editing it."
     )
     input_schema = obj_schema(
@@ -54,6 +55,11 @@ class ReadFile(Tool):
         body = "\n".join(f"{i:>{width}}|{lines[i - 1]}" for i in range(start, min(end, len(lines)) + 1))
         ctx.state.setdefault("read_files", set()).add(ctx.rel(p))
         header = f"{ctx.rel(p)} ({len(lines)} lines)"
+        whole = "start_line" not in args and "end_line" not in args
+        if whole and len(body) + len(header) > MAX_READ_CHARS:
+            from ..agent.context import excerpt  # lazy: forge.agent imports the tools package
+
+            return f"{header}\n{excerpt(lines, MAX_READ_CHARS - len(header) - 1, width)}"
         if start != 1 or end < len(lines):
             header += f", showing {start}-{min(end, len(lines))}"
         return cap_output(f"{header}\n{body}" if body else f"{header}\n(empty file)", MAX_READ_CHARS)

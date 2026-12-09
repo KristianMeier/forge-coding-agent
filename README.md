@@ -11,15 +11,15 @@ endnu (se [Resultater](#resultater)).
 | Fase | Indhold | Status |
 |---|---|---|
 | 1 | Agent-løkke, provider-interface, værktøjer, CLI | ✅ |
-| 2 | Docker-sandbox og rettigheder | ✅ (Docker-integrationstests venter på en kørende daemon) |
-| 3 | Styring af kontekst | – |
+| 2 | Docker-sandbox og rettigheder | ✅ |
+| 3 | Styring af kontekst: tokentælling, komprimering, filudsnit | ✅ (bygget ud fra arkitekturen; se [Hvad gik galt](#hvad-gik-galt)) |
 
 ## Quickstart
 
 ```bash
 git clone https://github.com/KristianMeier/forge-coding-agent && cd forge-coding-agent
 uv sync
-uv run pytest -q                      # 104 tests, ingen nøgle eller netværk nødvendig
+uv run pytest -q                      # 132 tests, ingen nøgle eller netværk nødvendig
 ant auth login                        # eller: kopiér .env.example og sæt ANTHROPIC_API_KEY
 # Docker skal køre (standard-sandbox). Uden Docker: tilføj --sandbox none (ingen isolation).
 uv run forge run "ret den fejlende test" --repo path/til/repo --mode auto-edit
@@ -28,17 +28,21 @@ uv run forge run "ret den fejlende test" --repo path/til/repo --mode auto-edit
 ## Resultater
 
 Benchmark-kørslen (SWE-bench-delmængde, fase "bench") er **ikke bygget endnu**, så der er ingen
-løsningsrate at vise. Tabellen indeholder kun tal, der faktisk er målt i testsuiten (Windows 11, Python 3.12,
-2026-12-09). Ingen tal er eksempeltal.
+løsningsrate at vise. Tabellen indeholder kun tal, der faktisk er målt (Windows 11, Python 3.12, Docker 29.5,
+2026-12-09). Ingen tal er eksempeltal. Rækker markeret *simuleret* er kørt med den falske model.
 
 | Måling | Resultat | Målt? |
 |---|---|---|
-| Tests i alt | **104 bestået, 0 fejlet, 5 sprunget over** | ✅ målt |
+| Tests i alt | **131 bestået, 0 fejlet, 1 sprunget over** (den betalte live-test) i 4 af 5 fulde kørsler | ✅ målt (1 kørsel havde 3 Docker-fejl, se nedenfor) |
 | Farlige kommandoer fanget af politik-laget (git push, rm -rf, pakkeinstallation, netværk) | **26 / 26** | ✅ målt |
 | Falske positiver på harmløse kommandoer | **0 / 14** | ✅ målt |
 | Forsøg på at skrive uden for repoet i `auto`-tilstand, hvor approveren siger ja til alt | **4 / 4 afvist**, brugeren blev aldrig spurgt | ✅ målt (symlink-variant ikke kørt, se nedenfor) |
 | Fixture-fejl rettet ende-til-ende med scriptet falsk model | 6 ture, 5 værktøjskald | ✅ målt, men scriptet: viser at løkken virker, ikke at en model er god |
-| Docker-isolation (netværk slået fra, kun repo mountet, timeout) | – | ❌ ikke kørt: Docker-daemon kørte ikke |
+| Docker-isolation: netværk slået fra, kun repoet mountet, skrivning uden for repoet, timeout dræber processen | **4 / 4 integrationstests bestået** mod rigtige containere | ✅ målt |
+| Lang session (40 store filer læst efter hinanden): største prompt uden / med komprimering (budget 100K) | **212.415 → 75.722 tokens**, 2 komprimeringer | ✅ *simuleret*: falsk model, tokens fra forges eget estimat |
+| Samme session: input sendt i alt uden / med komprimering | **4,37 M → 1,62 M tokens (−63 %)** | ✅ *simuleret*; med prompt caching er den reelle besparelse i kroner mindre |
+| Tokenestimatets præcision mod Claudes rigtige tokenizer | – | ❌ ikke målt: kræver API-adgang (`count_tokens`) |
+| Komprimeringens effekt på, om opgaven løses | – | ❌ ikke målt: kræver rigtig model og benchmark |
 | Fixture-fejl rettet af rigtig model (`claude-sonnet-5-5`) | – | ❌ ikke kørt: kræver API-nøgle og koster penge |
 | Løsningsrate på benchmark | – | ❌ ikke målt: benchmark-fasen mangler |
 
@@ -50,8 +54,35 @@ uv run forge run "..." --provider openai --model gpt-x --base-url https://gatewa
 ```
 
 Flag: `--model` (standard `claude-sonnet-5-5`), `--effort low|medium|high|xhigh|max` (standard `medium`),
-`--mode ask|auto-edit|auto`, `--sandbox docker|none`, `--image`, `--network`, `--max-turns` og `-v` for
-fuldt værktøjsoutput.
+`--mode ask|auto-edit|auto`, `--sandbox docker|none`, `--image`, `--network`, `--max-turns`,
+`--context-budget` (standard 200.000 tokens), `--compact-at` (standard 0,8) og `-v` for fuldt værktøjsoutput
+og kontekstforbrug efter hver tur.
+
+## Kontekst
+
+**Tokentælling** (`agent/context.py`): hver besked får et tokental. Det starter som et estimat (ca. 3,5
+tegn pr. token, ikke-ASCII tæller fuldt, så estimatet ligger i den høje ende). Når provideren melder den
+rigtige promptstørrelse for næste kald, er væksten siden sidste kald *målt*, og den fordeles på de
+beskeder, der kom til. Det koster ingen ekstra API-kald. Med prompt caching tæller alle tre felter med
+(`input`, `cache_read`, `cache_creation`).
+
+**Komprimering**: når den forventede prompt passerer 80 % af budgettet, bliver hele historikken
+opsummeret, og kørslen fortsætter fra én besked: den oprindelige opgave ordret, opsummeringen og den
+aktuelle todo-liste. Historikken redigeres aldrig undervejs. Nyere Claude-modeller binder thinking-blokke
+til den præcise samtale, de blev skabt i, så det at slette gamle værktøjsresultater midt i historikken ville
+ugyldiggøre dem og nulstille prompt-cachen på hvert kald. Opsummeringskaldet er den normale samtale plus én
+instruktion, så det rammer cachen. Det sker kun lige før et modelkald, efter at værktøjsresultaterne er
+sendt med, så en værktøjsrunde aldrig bliver skåret over. Hvis modellen ikke leverer en `<summary>` (fejl,
+afvisning eller et værktøjskald), bruges en automatisk liste over de værktøjskald, der er kørt. Højst 8
+komprimeringer pr. kørsel.
+
+Budgettet er sat langt under modellernes vindue på 1M tokens, fordi hele prompten sendes igen på hver tur.
+Haiku 5.5 får 100.000, fordi prisen stiger over 100K tokens i prompten.
+
+**Filudsnit**: en fil, der er for stor til at blive vist hel (over 60.000 tegn), kommer tilbage som en
+oversigt over dens definitioner med linjenumre plus de første linjer og en henvisning til
+`start_line`/`end_line`. Før blev den skåret over på midten. Desuden har hvert værktøjsresultat et loft på
+12.000 tokens. Det gælder alle værktøjer, også fremtidige.
 
 ## Sandbox og rettigheder
 
@@ -108,10 +139,12 @@ forge/
   cli.py              forge run "opgave"
   ui.py               rich-visning af en kørsel
   agent/loop.py       agent-løkken
+  agent/context.py    tokentælling, komprimering og filudsnit
   agent/prompts.py    systemprompt og indlæsning af AGENTS.md
   tools/              read_file, write_file, edit_file, list_dir, glob, grep, find_symbol, bash, todo_write
   providers/          base.py (neutrale typer), anthropic.py, openai_compat.py, fake.py
   sandbox/            base.py (Executor-interface), docker.py, local.py, policy.py
+scripts/sim_context.py  simulering af en lang session med og uden komprimering
 tests/
   fixtures/buggy_calc lille repo med en fejl, som agenten skal rette
 ```
@@ -165,16 +198,28 @@ prøver at skrive uden for repoet på fem måder. Alle forsøg afvises, og bruge
 Symlink-varianten springes over på Windows uden developer mode. `test_docker.py` tester altid
 kommandolinjen og kører med rigtige containere, når en Docker-daemon kører (`pytest -m docker`).
 
+`test_context.py` tjekker, at hver besked får et tokental, og at væksten mellem to kald bliver målt præcist.
+Den tjekker også, at historikken er append-only, at komprimering sker på det rigtige tidspunkt og
+genstarter fra opgaven plus opsummeringen, at fallbacken virker, når modellen ikke vil opsummere, og at
+todo-listen overlever. Endelig dækker den filudsnit og loftet over værktøjsoutput.
+
 > Windows: ligger projektet i en meget dyb mappe, kan `jsonschema` ramme grænsen for stilængde. Peg i så fald
 > `UV_PROJECT_ENVIRONMENT` på en kortere sti.
 
 ## Hvad gik galt
 
-- **Ingen rigtige målinger endnu.** Opgavebeskrivelsen blev afbrudt midt i fase 3, så kontekststyring og
-  benchmark er ikke bygget. Projektets hovedpointe, at designvalg er målt, er derfor ikke indfriet endnu.
-- **Docker-sandboxen er aldrig kørt mod en rigtig container.** Daemonen kørte ikke på udviklingsmaskinen.
-  Kommandolinjen (`--network none`, én mount, `no-new-privileges`) er unit-testet, men de fire
-  integrationstests er sprunget over. Indtil de har kørt, er isolationen en påstand og ikke et resultat.
+- **Ingen målinger med en rigtig model endnu.** Opgavebeskrivelsen blev afbrudt efter første punkt i fase 3
+  ("Tæl tokens for hver besked"). Resten af fase 3 er bygget ud fra arkitekturafsnittet, der beskriver
+  `context.py` som "tokentælling, komprimering, filudsnit". Fasens "færdig når"-kriterium kendes ikke.
+  Benchmark-fasen mangler stadig, så projektets hovedpointe, at designvalg er målt, er ikke indfriet endnu.
+- **Komprimeringstallene er simulerede.** Den falske model melder forges eget tokenestimat som
+  promptstørrelse. Tallene viser, at mekanismen holder prompten under budgettet. De viser ikke, hvor præcist
+  estimatet er, eller om modellen løser opgaven lige så godt efter en komprimering.
+- **Docker-testene kørte først i fase 3.** Daemonen kørte ikke under fase 2, så isolationen var en påstand,
+  indtil de fire integrationstests bestod.
+- **Én ustabil kørsel.** Af fem fulde kørsler fejlede den første tre Docker-tests med en Windows-`OSError`
+  fra subprocess. Den kom ikke igen i de næste fire fulde kørsler eller i tre kørsler af Docker-testene alene.
+  Fejlteksten blev ikke gemt, så årsagen er ukendt. Mit bedste gæt er, at Docker Desktop lige var startet.
 - **Symlink-flugt er ikke testet på Windows.** Det kræver developer mode at oprette symlinks, så den del af
   testen springes over. Koden følger symlinks før tjekket (`Path.resolve`), men det er kun verificeret i
   teorien på denne maskine.
@@ -185,7 +230,7 @@ kommandolinjen og kører med rigtige containere, når en Docker-daemon kører (`
 - **Manglende credentials gav en grim stacktrace.** Anthropic-SDK'et kaster `TypeError` og ikke en API-fejl,
   når der ikke er nogen nøgle. Det blev fanget ved en røgtest af CLI'en og giver nu en kort besked.
 - **Windows-friktion:** grænsen for stilængde fik `jsonschema` til at fejle ved import i en dyb mappe. `·` i
-  statuslinjen blev vist som `�` i konsollen. Testsuiten svinger mellem 19 og 103 sekunder, fordi hvert
-  `bash`-kald starter en Git Bash-proces.
+  statuslinjen blev vist som `�` i konsollen. Testsuiten tager op til 90 sekunder, fordi hvert `bash`-kald
+  starter en Git Bash-proces, og Docker-testene starter containere.
 - **Pakkespejlet var utilgængeligt.** Den lokale uv-opsætning pegede på et internt spejl, der ikke kunne nås,
   så afhængighederne blev hentet fra pypi.org.
