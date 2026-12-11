@@ -1,0 +1,5 @@
+id = "merge-no-mutation"
+category = "bugfix"
+prompt = "config.merge() changes the dictionaries passed to it: after merge(defaults, user), `defaults` itself contains the user's values, so the next merge starts from polluted defaults. merge must return a new dict and leave both arguments untouched, nested dicts included, while still merging nested dicts recursively. Lists are replaced, not merged. Changing the result later must not affect the inputs."
+# unittest modules that must pass after the run (visible tests are restored first)
+tests = ["test_config", "test_hidden"]

@@ -1,0 +1,5 @@
+id = "days-inclusive"
+category = "feature"
+prompt = "Add an `inclusive` keyword argument to days_between() in dates.py (default False). With inclusive=True both endpoints count, so days_between(date(2024, 1, 1), date(2024, 1, 1), inclusive=True) == 1. If end is before start, raise ValueError with a message that contains both dates in ISO format, instead of returning a negative number. Existing callers must keep working."
+# unittest modules that must pass after the run (visible tests are restored first)
+tests = ["test_dates", "test_hidden"]

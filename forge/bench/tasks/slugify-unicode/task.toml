@@ -1,0 +1,5 @@
+id = "slugify-unicode"
+category = "bugfix"
+prompt = "slugify() in textutil.py produces ugly slugs: slugify('Crème brûlée -- recipe') returns 'cr-me-br-l-e----recipe' but should return 'creme-brulee-recipe'. Accented letters should become their base letters, and any run of separators should collapse to a single dash."
+# unittest modules that must pass after the run (visible tests are restored first)
+tests = ["test_textutil", "test_hidden"]

@@ -1,0 +1,5 @@
+id = "csv-quoting"
+category = "feature"
+prompt = "minicsv.parse_line() splits on every comma, so quoted fields break. Add RFC 4180 quoting within a line: a field wrapped in double quotes may contain commas, and a doubled quote (\"\") inside a quoted field stands for one literal quote. Empty fields must be kept. Multi-line fields are out of scope."
+# unittest modules that must pass after the run (visible tests are restored first)
+tests = ["test_minicsv", "test_hidden"]

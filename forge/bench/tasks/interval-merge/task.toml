@@ -1,0 +1,5 @@
+id = "interval-merge"
+category = "bugfix"
+prompt = "merge_intervals() in intervals.py does not match its docstring: unsorted input gives wrong results, and touching intervals such as [1, 2] and [2, 3] are not merged. Fix it so it does what the docstring says."
+# unittest modules that must pass after the run (visible tests are restored first)
+tests = ["test_intervals", "test_hidden"]

@@ -1,0 +1,5 @@
+id = "retry-decorator"
+category = "implement"
+prompt = "Implement `retry` in retry.py exactly as its docstring describes."
+# unittest modules that must pass after the run (visible tests are restored first)
+tests = ["test_retry", "test_hidden"]

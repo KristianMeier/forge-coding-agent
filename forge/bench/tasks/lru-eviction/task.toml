@@ -1,0 +1,5 @@
+id = "lru-eviction"
+category = "bugfix"
+prompt = "LRUCache in lru.py does not behave like an LRU cache. With capacity 2, put('a', 1); put('b', 2); get('a'); put('c', 3) should evict 'b' (the least recently used key), but the cache drops the wrong keys. Reading a key with get() or updating it with put() must count as using it."
+# unittest modules that must pass after the run (visible tests are restored first)
+tests = ["test_lru", "test_hidden"]

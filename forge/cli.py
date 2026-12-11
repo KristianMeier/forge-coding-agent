@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import datetime as dt
 import sys
+import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -75,11 +76,50 @@ def build_parser() -> argparse.ArgumentParser:
     show.add_argument("--repo", default=".")
     show.add_argument("-v", "--verbose", action="store_true", help="show full message content")
 
+    bench = sub.add_parser("bench", help="run the benchmark, report on results, or make SWE-bench predictions")
+    bsub = bench.add_subparsers(dest="bench_command", required=True)
+    bsub.add_parser("list", help="list the tasks in the built-in suite")
+    brun = bsub.add_parser("run", help="run a solver over the task suite")
+    brun.add_argument("--solver", default="agent", choices=["agent", "oracle", "null"],
+                      help="agent: forge with a model; oracle/null: check the tasks themselves (no model)")
+    brun.add_argument("--suite", default=None, help="task directory (default: the built-in suite)")
+    brun.add_argument("--tasks", default=None, help="comma-separated task ids (default: all)")
+    brun.add_argument("--label", default=None, help="name of this configuration in reports")
+    brun.add_argument("--attempts", type=int, default=1, help="attempts per task (default 1)")
+    brun.add_argument("--jobs", type=int, default=1, help="attempts in parallel (default 1)")
+    brun.add_argument("--out", default=None, help="result directory (default bench-results/<time>-<label>)")
+    brun.add_argument("--yes", action="store_true", help="do not ask before calling a paid model")
+    _add_bench_agent_options(brun)
+    brep = bsub.add_parser("report", help="Markdown report from one or more result directories")
+    brep.add_argument("results", nargs="+", help="result directories or results.jsonl files")
+    brep.add_argument("--out", default=None, help="also write the report to this file")
+    bswe = bsub.add_parser("swebench", help="make SWE-bench predictions (grade them with the swebench harness)")
+    bswe.add_argument("--instances", required=True, help="local JSON/JSONL export of SWE-bench instances")
+    bswe.add_argument("--ids", default=None, help="comma-separated instance ids")
+    bswe.add_argument("--limit", type=int, default=None)
+    bswe.add_argument("--out", default="bench-results/swebench")
+    bswe.add_argument("--cache", default=None, help="where repository mirrors are kept (default <out>/cache)")
+    bswe.add_argument("--yes", action="store_true", help="do not ask before calling a paid model")
+    _add_bench_agent_options(bswe)
+
     undo = sub.add_parser("undo", help="restore the files the latest run of a session wrote")
     undo.add_argument("session", nargs="?", default="last")
     undo.add_argument("--repo", default=".")
     undo.add_argument("--run", type=int, default=None, help="undo this run number instead of the latest")
     return p
+
+
+def _add_bench_agent_options(p: argparse.ArgumentParser) -> None:
+    p.add_argument("--provider", default="anthropic", choices=["anthropic", "openai", "ollama"])
+    p.add_argument("--model", default=None)
+    p.add_argument("--base-url", default=None)
+    p.add_argument("--effort", default="medium", choices=["low", "medium", "high", "xhigh", "max"])
+    p.add_argument("--sandbox", default="docker", choices=["docker", "none"])
+    p.add_argument("--image", default=None)
+    p.add_argument("--max-turns", type=int, default=40)
+    p.add_argument("--context-budget", type=int, default=None)
+    p.add_argument("--compact-at", type=float, default=0.8)
+    p.add_argument("--web", action="store_true")
 
 
 def make_approver(console: Console):
@@ -357,9 +397,101 @@ def cmd_undo(args: argparse.Namespace) -> int:
     return 0
 
 
+def _bench_solver(args: argparse.Namespace):
+    """The agent solver for `forge bench run|swebench`, or None after a refusal."""
+    from .bench.runner import AgentSolver
+
+    kwargs: dict[str, Any] = {}
+    if args.provider == "anthropic":
+        kwargs["effort"] = args.effort
+    elif args.base_url:
+        kwargs["base_url"] = args.base_url
+    probe = make_provider(args.provider, args.model, **kwargs)  # fail early on bad options
+    solver = AgentSolver(lambda: make_provider(args.provider, args.model, **kwargs),
+                         effort=args.effort if args.provider == "anthropic" else "", max_turns=args.max_turns,
+                         budget=args.context_budget, compact_at=args.compact_at, web=args.web)
+    return solver, probe.name, probe.model
+
+
+def _confirm_paid(args: argparse.Namespace, provider: str, runs: int) -> bool:
+    if provider in ("fake", "ollama") or args.yes:
+        return True
+    if not sys.stdin.isatty():
+        print(f"forge: this would call the {provider} API for {runs} agent run(s), which costs money. "
+              "Pass --yes to go ahead.", file=sys.stderr)
+        return False
+    return Confirm.ask(f"This calls the {provider} API for {runs} agent run(s), which costs money. Continue?",
+                       default=False)
+
+
+def cmd_bench(args: argparse.Namespace) -> int:
+    from .bench import report as bench_report
+    from .bench.runner import NullSolver, OracleSolver, SandboxSpec, load_records, run_suite
+    from .bench.suite import load_suite
+
+    console = Console(highlight=False)
+    if args.bench_command == "list":
+        for t in load_suite():
+            console.print(f"[bold]{t.id:<20}[/] {t.category:<11} [dim]{escape(t.prompt[:80])}...[/]")
+        return 0
+    if args.bench_command == "report":
+        records = [r for path in args.results for r in load_records(Path(path))]
+        md = bench_report.markdown(records)
+        print(md)
+        if args.out:
+            Path(args.out).write_text(md, encoding="utf-8")
+        return 0
+
+    sandbox = SandboxSpec(args.sandbox, args.image)
+    if args.sandbox == "docker" and not docker_available():
+        print("forge: Docker is not running (or pass --sandbox none: no isolation)", file=sys.stderr)
+        return 2
+
+    if args.bench_command == "swebench":
+        from .bench import swebench
+
+        instances = swebench.load_instances(Path(args.instances), args.ids.split(",") if args.ids else None,
+                                            args.limit)
+        solver, provider_name, model = _bench_solver(args)
+        if not _confirm_paid(args, provider_name, len(instances)):
+            return 1
+        out = Path(args.out)
+        preds = swebench.predict(
+            instances, solver, sandbox, out, f"forge/{model}", Path(args.cache) if args.cache else out / "cache",
+            on_done=lambda p: console.print(f"{p.instance_id}: {p.status} ({p.seconds:.0f}s, "
+                                            f"{len(p.model_patch.splitlines())} patch lines) {escape(p.error)}"))
+        console.print(f"\npredictions: {preds}\ngrade with:  {swebench.eval_command(preds)}")
+        return 0
+
+    tasks = load_suite(Path(args.suite) if args.suite else None, args.tasks.split(",") if args.tasks else None)
+    model = effort = ""
+    if args.solver == "agent":
+        solver, provider_name, model = _bench_solver(args)
+        effort = solver.effort
+        if not _confirm_paid(args, provider_name, len(tasks) * args.attempts):
+            return 1
+    else:
+        solver = OracleSolver() if args.solver == "oracle" else NullSolver()
+    label = args.label or (f"{model}-{effort}".strip("-") if args.solver == "agent" else args.solver)
+    out = Path(args.out) if args.out else Path("bench-results") / f"{time.strftime('%Y%m%d-%H%M%S')}-{label}"
+
+    def progress(r) -> None:
+        mark = "[green]solved[/]" if r.resolved else "[red]failed[/]"
+        console.print(f"{r.task:<20} #{r.attempt} {mark} [dim]{r.status}, {r.turns} turns, {r.seconds:.0f}s[/]")
+
+    records = run_suite(tasks, solver, out, attempts=args.attempts, sandbox=sandbox, label=label, model=model,
+                        effort=effort, jobs=args.jobs, on_record=progress)
+    md = bench_report.markdown(records, title=f"forge bench: {label}")
+    (out / "report.md").write_text(md, encoding="utf-8")
+    print("\n" + md)
+    console.print(f"[dim]results in {out}[/]")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
-    commands = {"run": cmd_run, "tui": cmd_tui, "sessions": cmd_sessions, "show": cmd_show, "undo": cmd_undo}
+    commands = {"run": cmd_run, "tui": cmd_tui, "sessions": cmd_sessions, "show": cmd_show, "undo": cmd_undo,
+                "bench": cmd_bench}
     argv = list(sys.argv[1:] if argv is None else argv)
     if not argv or (argv[0] not in commands and argv[0] not in ("-h", "--help")):
         argv = ["tui", *argv]  # plain `forge [options]` opens the TUI

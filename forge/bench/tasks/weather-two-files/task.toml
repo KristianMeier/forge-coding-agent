@@ -1,0 +1,5 @@
+id = "weather-two-files"
+category = "multi-file"
+prompt = "The weather report shows wrong Fahrenheit values: format_reading('Oslo', 20) returns 'Oslo: 20°C / 59°F' but it should be 'Oslo: 20.0°C / 68.0°F', with exactly one decimal on both temperatures. For example -40 °C must be shown as -40.0°F and 36.6 °C as 97.9°F."
+# unittest modules that must pass after the run (visible tests are restored first)
+tests = ["test_report", "test_hidden"]

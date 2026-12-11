@@ -3,8 +3,8 @@
 **forge er en terminal-baseret coding-agent med egen agent-løkke, udskiftelige modeller, en Docker-sandbox og
 et politik-lag, bygget til at blive målt på en benchmark og ikke kun demonstreret.**
 
-Målet er, at README'en skal vise, hvilke designvalg der flyttede tallene. Benchmark-delen er ikke bygget
-endnu (se [Resultater](#resultater)).
+Målet er, at README'en skal vise, hvilke designvalg der flyttede tallene. Benchmarken er bygget og
+kontrolleret, men den er endnu ikke kørt med en rigtig model (se [Resultater](#resultater)).
 
 ## Status
 
@@ -15,13 +15,14 @@ endnu (se [Resultater](#resultater)).
 | 3 | Styring af kontekst: tokentælling, komprimering, filudsnit | ✅ (bygget ud fra arkitekturen; se [Hvad gik galt](#hvad-gik-galt)) |
 | 4 | Sessioner i SQLite: genoptag og fortryd | ✅ (bygget ud fra arkitekturen) |
 | 5 | TUI (textual) og `fetch_url` | ✅ (bygget ud fra arkitekturen) |
+| 6 | Benchmark: indbygget suite, rapport, SWE-bench-forudsigelser | ✅ bygget ud fra arkitekturen, ❌ ikke kørt med rigtig model |
 
 ## Quickstart
 
 ```bash
 git clone https://github.com/KristianMeier/forge-coding-agent && cd forge-coding-agent
 uv sync
-uv run pytest -q                      # 182 tests, ingen nøgle eller netværk nødvendig
+uv run pytest -q                      # 198 tests, ingen nøgle eller netværk nødvendig
 ant auth login                        # eller: kopiér .env.example og sæt ANTHROPIC_API_KEY
 # Docker skal køre (standard-sandbox). Uden Docker: tilføj --sandbox none (ingen isolation).
 uv run forge --repo path/til/repo --mode auto-edit                  # TUI'en
@@ -30,13 +31,13 @@ uv run forge run "ret den fejlende test" --repo path/til/repo --mode auto-edit  
 
 ## Resultater
 
-Benchmark-kørslen (SWE-bench-delmængde, fase "bench") er **ikke bygget endnu**, så der er ingen
-løsningsrate at vise. Tabellen indeholder kun tal, der faktisk er målt (Windows 11, Python 3.12, Docker 29.5,
-2026-12-09). Ingen tal er eksempeltal. Rækker markeret *simuleret* er kørt med den falske model.
+Benchmarken er **ikke kørt med en rigtig model endnu** (det kræver credentials og koster penge), så der er
+ingen løsningsrate for forge at vise. Tabellen indeholder kun tal, der faktisk er målt (Windows 11, Python
+3.12, Docker 29.5, 2026-12-09 til 2026-12-11). Ingen tal er eksempeltal. Rækker markeret *simuleret* er kørt med den falske model.
 
 | Måling | Resultat | Målt? |
 |---|---|---|
-| Tests i alt | **181 bestået, 0 fejlet, 1 sprunget over** (den betalte live-test) | ✅ målt 2026-12-11 (i fase 3 havde 1 af 5 kørsler 3 Docker-fejl, se nedenfor) |
+| Tests i alt | **197 bestået, 0 fejlet, 1 sprunget over** (den betalte live-test) | ✅ målt 2026-12-11 (i fase 3 havde 1 af 5 kørsler 3 Docker-fejl, se nedenfor) |
 | Farlige kommandoer fanget af politik-laget (git push, rm -rf, pakkeinstallation, netværk) | **26 / 26** | ✅ målt |
 | Falske positiver på harmløse kommandoer | **0 / 14** | ✅ målt |
 | Forsøg på at skrive uden for repoet i `auto`-tilstand, hvor approveren siger ja til alt | **4 / 4 afvist**, brugeren blev aldrig spurgt | ✅ målt (symlink-variant ikke kørt, se nedenfor) |
@@ -47,7 +48,10 @@ løsningsrate at vise. Tabellen indeholder kun tal, der faktisk er målt (Window
 | Tokenestimatets præcision mod Claudes rigtige tokenizer | – | ❌ ikke målt: kræver API-adgang (`count_tokens`) |
 | Komprimeringens effekt på, om opgaven løses | – | ❌ ikke målt: kræver rigtig model og benchmark |
 | Fixture-fejl rettet af rigtig model (`claude-sonnet-5-5`) | – | ❌ ikke kørt: kræver API-nøgle og koster penge |
-| Løsningsrate på benchmark | – | ❌ ikke målt: benchmark-fasen mangler |
+| Kontrol af den indbyggede suite i Docker: referenceløsningerne ("oracle") | **8 / 8 løst** | ✅ målt: alle opgaver kan løses, og graderingen accepterer en rigtig løsning |
+| Samme suite uden ændringer ("null") | **0 / 8 løst** | ✅ målt: de skjulte tests fanger en manglende løsning |
+| forges løsningsrate på den indbyggede suite med `claude-sonnet-5-5` / `claude-haiku-5-5` | – | ❌ ikke kørt: kræver credentials og koster penge |
+| forges løsningsrate på SWE-bench Lite | – | ❌ ikke kørt: kræver desuden ca. 120 GB disk og SWE-bench-harnessen |
 
 Andre modeller via en OpenAI-kompatibel server:
 
@@ -84,6 +88,42 @@ sandboxen ikke har netværk, så værktøjet er bygget til ikke at kunne bruges 
 http(s) er tilladt og ingen credentials i URL'en. Værtsnavnet og hvert redirect skal pege på offentlige
 adresser: localhost, private net, link-local (fx cloud-metadata på 169.254.169.254) og CGNAT afvises.
 Politikken spørger før hvert kald i alle tilstande. HTML bliver til tekst med overskrifter og links.
+
+## Benchmark
+
+```bash
+uv run forge bench list                                          # de 8 indbyggede opgaver
+uv run forge bench run --solver oracle                           # tjek opgaverne selv, ingen model
+uv run forge bench run --model claude-haiku-5-5 --effort low --attempts 3 --jobs 4
+uv run forge bench run --model claude-sonnet-5-5 --attempts 3 --jobs 4
+uv run forge bench report bench-results/<kørsel-a> bench-results/<kørsel-b>   # sammenlign konfigurationer
+```
+
+**Den indbyggede suite** (`bench/tasks/`): 8 små Python-opgaver i fire kategorier (fejlrettelse, ny funktion,
+flere filer, implementér fra docstring). Hver opgave har et repo, en opgavetekst, skjulte tests og en
+referenceløsning. Testene bruger `unittest`, så de kører i standard-imaget uden netværk.
+
+- **Gradering som i SWE-bench:** når agenten er færdig, bliver de synlige tests gendannet, og de skjulte tests
+  bliver lagt til. Opgaven er løst, når alle testmoduler består. En agent, der retter i testene i stedet for
+  koden, får derfor ikke point. Det er dækket af en test.
+- **Kontrol af suiten:** `oracle` (referenceløsningen) skal løse alt, og `null` (ingen ændringer) skal løse
+  intet. Begge dele er kørt i Docker og er desuden en fast test.
+- Hvert forsøg får en frisk kopi og sin egen container. Agenten kører i `auto`, og alt, hvad politikken ville
+  spørge om (`git push`, installation, netværk), bliver afvist, fordi der ikke er nogen at spørge.
+- Hvert forsøg gemmes som en linje i `results.jsonl` med ture, tokens, cache, tid, patch og testoutput, og
+  samtalen ligger i `transcripts/`.
+- **Rapporten** viser løsningsrate med 95 % konfidensinterval (Wilson), ture, tokens, cache-andel, tid og
+  anslået pris pr. løst opgave, samt en tabel pr. opgave. Priserne står i `bench/report.py` og skal tjekkes
+  mod prissiden, før de citeres.
+- Betalte kørsler spørger først, eller kræver `--yes` i scripts.
+
+**SWE-bench** (`bench/swebench.py`): `forge bench swebench --instances instances.jsonl` tjekker hvert repo ud
+på `base_commit`, lader agenten arbejde på issuet og skriver `predictions.jsonl`. Afbrudte kørsler fortsætter,
+hvor de slap. Graderingen laves af den officielle harness, ikke af forge:
+
+```bash
+swebench eval SWE-bench/SWE-bench_Lite -p bench-results/swebench/predictions.jsonl --run-id forge-1
+```
 
 ## Kontekst
 
@@ -195,6 +235,10 @@ forge/
   session/snapshots.py optagelse af en kørsel, snapshots før redigering og undo
   tui/app.py          textual-appen: transskript, godkendelsesdialog, Esc for stop
   tools/web.py        fetch_url (slået fra som standard)
+  bench/suite.py      opgaveformat og gradering; bench/tasks/ er den indbyggede suite
+  bench/runner.py     kører solvere (agent, oracle, null) og gemmer resultater
+  bench/report.py     Markdown-rapport med konfidensinterval og prisoverslag
+  bench/swebench.py   forudsigelser til SWE-bench-harnessen
   agent/prompts.py    systemprompt og indlæsning af AGENTS.md
   tools/              read_file, write_file, edit_file, list_dir, glob, grep, find_symbol, bash, todo_write
   providers/          base.py (neutrale typer), anthropic.py, openai_compat.py, fake.py
@@ -270,15 +314,28 @@ tjekker, at et stop før et værktøjskald efterlader en gyldig historik. `test_
 rigtigt netværk: ti ikke-offentlige adresser, andre protokoller, credentials, redirect til metadata-adressen,
 HTML til tekst, at værktøjet er slået fra som standard, og at det altid spørger.
 
+`test_bench.py` kører oracle og null over hele suiten og tjekker, at ændrede tests ikke giver point, og at
+risikable kommandoer afvises. Den tjekker også rapportens beregninger og laver SWE-bench-forudsigelser mod et
+lokalt git-spejl, så ingen test henter noget fra GitHub.
+
 > Windows: ligger projektet i en meget dyb mappe, kan `jsonschema` ramme grænsen for stilængde. Peg i så fald
 > `UV_PROJECT_ENVIRONMENT` på en kortere sti.
 
 ## Hvad gik galt
 
-- **Ingen målinger med en rigtig model endnu.** Opgavebeskrivelsen blev afbrudt efter første punkt i fase 3
-  ("Tæl tokens for hver besked"). Resten af fase 3 er bygget ud fra arkitekturafsnittet, der beskriver
-  `context.py` som "tokentælling, komprimering, filudsnit". Fasens "færdig når"-kriterium kendes ikke.
-  Benchmark-fasen mangler stadig, så projektets hovedpointe, at designvalg er målt, er ikke indfriet endnu.
+- **Ingen målinger med en rigtig model endnu.** Benchmarken er klar, men der var ingen credentials på
+  maskinen, og kørslerne koster penge. Projektets hovedpointe, at designvalg er målt, er derfor ikke indfriet
+  endnu.
+- **Opgavebeskrivelsen blev afbrudt efter første punkt i fase 3** ("Tæl tokens for hver besked"). Resten af
+  fase 3 og fase 4 til 6 er bygget ud fra arkitekturafsnittet. Faserækkefølgen og alle "færdig når"-kriterier
+  efter fase 2 er derfor mine egne.
+- **Den indbyggede suite er lille og let.** Otte korte opgaver kan vise store forskelle og fejl i løkken, men
+  konfidensintervallet er bredt (8/8 giver 68-100 %). Sammenligninger kræver flere forsøg eller SWE-bench.
+- **SWE-bench i standard-imaget:** agenten kan læse og rette, men som regel ikke køre projektets tests, fordi
+  afhængighederne mangler. Det kræver et miljø-image via `--image`. Nøglenavnene i harnessens `results.json`
+  står ikke i dokumentationen, så de læses med flere mulige navne.
+- **To fejl, som testene fangede i fase 6:** instansvalideringen lod `../evil` slippe igennem som reponavn, og
+  på Windows blev git-checkouts ikke slettet, fordi git gør objektfiler skrivebeskyttede.
 - **TUI'en er kun testet headless.** Den er ikke prøvet af et menneske i en rigtig terminal endnu, og `Esc`
   kan ikke afbryde et modelkald midt i streamingen, kun stoppe før det næste.
 - **`fetch_url` har et tidsvindue ved DNS-opslag.** Adressen tjekkes, og derefter slår `urllib` navnet op
