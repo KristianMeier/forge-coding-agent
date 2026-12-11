@@ -13,13 +13,14 @@ endnu (se [Resultater](#resultater)).
 | 1 | Agent-løkke, provider-interface, værktøjer, CLI | ✅ |
 | 2 | Docker-sandbox og rettigheder | ✅ |
 | 3 | Styring af kontekst: tokentælling, komprimering, filudsnit | ✅ (bygget ud fra arkitekturen; se [Hvad gik galt](#hvad-gik-galt)) |
+| 4 | Sessioner i SQLite: genoptag og fortryd | ✅ (bygget ud fra arkitekturen) |
 
 ## Quickstart
 
 ```bash
 git clone https://github.com/KristianMeier/forge-coding-agent && cd forge-coding-agent
 uv sync
-uv run pytest -q                      # 132 tests, ingen nøgle eller netværk nødvendig
+uv run pytest -q                      # 146 tests, ingen nøgle eller netværk nødvendig
 ant auth login                        # eller: kopiér .env.example og sæt ANTHROPIC_API_KEY
 # Docker skal køre (standard-sandbox). Uden Docker: tilføj --sandbox none (ingen isolation).
 uv run forge run "ret den fejlende test" --repo path/til/repo --mode auto-edit
@@ -33,7 +34,7 @@ løsningsrate at vise. Tabellen indeholder kun tal, der faktisk er målt (Window
 
 | Måling | Resultat | Målt? |
 |---|---|---|
-| Tests i alt | **131 bestået, 0 fejlet, 1 sprunget over** (den betalte live-test) i 4 af 5 fulde kørsler | ✅ målt (1 kørsel havde 3 Docker-fejl, se nedenfor) |
+| Tests i alt | **145 bestået, 0 fejlet, 1 sprunget over** (den betalte live-test) | ✅ målt 2026-12-11 (i fase 3 havde 1 af 5 kørsler 3 Docker-fejl, se nedenfor) |
 | Farlige kommandoer fanget af politik-laget (git push, rm -rf, pakkeinstallation, netværk) | **26 / 26** | ✅ målt |
 | Falske positiver på harmløse kommandoer | **0 / 14** | ✅ målt |
 | Forsøg på at skrive uden for repoet i `auto`-tilstand, hvor approveren siger ja til alt | **4 / 4 afvist**, brugeren blev aldrig spurgt | ✅ målt (symlink-variant ikke kørt, se nedenfor) |
@@ -83,6 +84,30 @@ Haiku 5.5 får 100.000, fordi prisen stiger over 100K tokens i prompten.
 oversigt over dens definitioner med linjenumre plus de første linjer og en henvisning til
 `start_line`/`end_line`. Før blev den skåret over på midten. Desuden har hvert værktøjsresultat et loft på
 12.000 tokens. Det gælder alle værktøjer, også fremtidige.
+
+## Sessioner
+
+Hver `forge run` gemmes i `.forge/sessions.db` i repoet (SQLite). Mappen får sin egen `.gitignore`, så den
+aldrig bliver committet, og agenten har ikke adgang til den (`.forge/**` er en beskyttet sti).
+
+```bash
+uv run forge sessions                          # liste: id, status, ture, tokens, model, opgave
+uv run forge show last                         # hele samtalen med tokental pr. besked (~ = estimat)
+uv run forge run --resume last "kør også linteren"   # fortsæt samme samtale
+uv run forge undo last                         # gendan filerne fra seneste kørsel
+```
+
+- **Beskeder gemmes, mens de bliver til.** Et crash eller Ctrl-C mister højst den tur, der er i gang.
+- **Genoptagelse sender den gemte historik uændret**, inklusive Anthropics rå blokke, så modellens tidligere
+  ræsonnement og prompt-cachen kan genbruges. Hvis model, provider eller systemprompt er ændret siden sidst,
+  bliver de rå blokke droppet, fordi thinking-blokke er bundet til den model og den samtale, der skabte dem.
+  Selve samtalen og værktøjsresultaterne beholdes, og brugeren får besked.
+- **Komprimering starter en ny epoke.** `--resume` indlæser kun den seneste epoke (det, modellen så sidst),
+  mens `forge show` viser det hele.
+- **Undo:** første gang `write_file` eller `edit_file` rører en fil i en kørsel, gemmes filens indhold (eller
+  det faktum, at den ikke fandtes). `forge undo` gendanner kørslens filer og sletter dem, den har oprettet,
+  én kørsel ad gangen, nyeste først. Ændringer lavet via `bash` er ikke med.
+- `--no-session` slår lagring fra.
 
 ## Sandbox og rettigheder
 
@@ -140,6 +165,8 @@ forge/
   ui.py               rich-visning af en kørsel
   agent/loop.py       agent-løkken
   agent/context.py    tokentælling, komprimering og filudsnit
+  session/store.py    SQLite: sessioner, beskeder med tokental, epoker, snapshots
+  session/snapshots.py optagelse af en kørsel, snapshots før redigering og undo
   agent/prompts.py    systemprompt og indlæsning af AGENTS.md
   tools/              read_file, write_file, edit_file, list_dir, glob, grep, find_symbol, bash, todo_write
   providers/          base.py (neutrale typer), anthropic.py, openai_compat.py, fake.py
@@ -203,6 +230,12 @@ Den tjekker også, at historikken er append-only, at komprimering sker på det r
 genstarter fra opgaven plus opsummeringen, at fallbacken virker, når modellen ikke vil opsummere, og at
 todo-listen overlever. Endelig dækker den filudsnit og loftet over værktøjsoutput.
 
+`test_session.py` tjekker, at beskeder (også rå blokke og æøå) kommer uændret ud af databasen, og at en
+genoptaget kørsel sender den præcis samme historik. Rå blokke droppes, når model eller systemprompt skifter.
+To ubesvarede brugerbeskeder i træk bliver slået sammen. Komprimering giver en ny epoke. Undo gendanner
+redigerede filer, sletter nye filer, tager nyeste kørsel først og nægter stier uden for repoet. Til sidst
+kører testen `forge run`, `--resume`, `sessions`, `show` og `undo` gennem CLI'en med en falsk model.
+
 > Windows: ligger projektet i en meget dyb mappe, kan `jsonschema` ramme grænsen for stilængde. Peg i så fald
 > `UV_PROJECT_ENVIRONMENT` på en kortere sti.
 
@@ -212,6 +245,11 @@ todo-listen overlever. Endelig dækker den filudsnit og loftet over værktøjsou
   ("Tæl tokens for hver besked"). Resten af fase 3 er bygget ud fra arkitekturafsnittet, der beskriver
   `context.py` som "tokentælling, komprimering, filudsnit". Fasens "færdig når"-kriterium kendes ikke.
   Benchmark-fasen mangler stadig, så projektets hovedpointe, at designvalg er målt, er ikke indfriet endnu.
+- **Fase 4 er også gættet ud fra arkitekturen** (`session/store.py`, `snapshots.py`). "Snapshots" er tolket
+  som filsnapshots til undo. Det kunne også have betydet øjebliksbilleder af samtalen.
+- **Undo dækker ikke `bash`.** En formatter, `git checkout` eller et build, som agenten kører, kan ikke
+  fortrydes. Containeren ser også `.forge/`, fordi hele repoet er mountet, så en kommando kunne i princippet
+  ændre sessionsdatabasen. Politikken beskytter kun mod fil-værktøjerne.
 - **Komprimeringstallene er simulerede.** Den falske model melder forges eget tokenestimat som
   promptstørrelse. Tallene viser, at mekanismen holder prompten under budgettet. De viser ikke, hvor præcist
   estimatet er, eller om modellen løser opgaven lige så godt efter en komprimering.

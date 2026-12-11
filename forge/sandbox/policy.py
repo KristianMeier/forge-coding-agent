@@ -71,7 +71,7 @@ DEFAULT_RULES: tuple[CommandRule, ...] = (
 )
 
 # Paths inside the repo the agent may never touch through file tools.
-DEFAULT_DENY_PATHS: tuple[str, ...] = (".git", ".git/**", ".env", ".env.*", "**/.env", "**/.env.*")
+DEFAULT_DENY_PATHS: tuple[str, ...] = (".git", ".git/**", ".env", ".env.*", "**/.env", "**/.env.*", ".forge", ".forge/**")
 
 
 @dataclass

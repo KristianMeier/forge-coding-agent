@@ -90,6 +90,7 @@ class WriteFile(Tool):
         if p.is_dir():
             raise ToolError(f"{args['path']} is a directory")
         existed = p.exists()
+        ctx.will_write(p)
         p.parent.mkdir(parents=True, exist_ok=True)
         p.write_text(args["content"], encoding="utf-8", newline="")
         n = args["content"].count("\n") + (0 if args["content"].endswith("\n") or not args["content"] else 1)
@@ -141,6 +142,7 @@ class EditFile(Tool):
         work = work.replace(old, new) if args.get("replace_all") else work.replace(old, new, 1)
         if crlf:
             work = work.replace("\n", "\r\n")
+        ctx.will_write(p)
         p.write_text(work, encoding="utf-8", newline="")
         return f"Edited {ctx.rel(p)}: replaced {count if args.get('replace_all') else 1} occurrence(s)"
 

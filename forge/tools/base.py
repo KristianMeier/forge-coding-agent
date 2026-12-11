@@ -7,7 +7,7 @@ import os
 from dataclasses import dataclass, field
 from enum import Enum
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Callable
 
 import jsonschema
 
@@ -38,6 +38,13 @@ class ToolContext:
     todos: list[dict[str, str]] = field(default_factory=list)
     # Extra state tools may share during a run (e.g. files read so far).
     state: dict[str, Any] = field(default_factory=dict)
+    # Called with the resolved path right before an edit tool writes a file
+    # (the session recorder snapshots it there, for `forge undo`).
+    before_write: Callable[[Path], None] | None = None
+
+    def will_write(self, p: Path) -> None:
+        if self.before_write is not None:
+            self.before_write(p)
 
     def __post_init__(self) -> None:
         self.root = Path(self.root).resolve()

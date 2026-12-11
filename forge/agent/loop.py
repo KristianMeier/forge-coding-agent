@@ -76,6 +76,8 @@ class Agent:
         max_turns: int = 60,
         on_event: Callable[[AgentEvent], None] | None = None,
         context: ContextManager | None = None,
+        on_message: Callable[[Message], None] | None = None,
+        on_compact: Callable[["Agent"], None] | None = None,
     ) -> None:
         self.provider = provider
         self.tools = {t.name: t for t in tools}
@@ -89,6 +91,10 @@ class Agent:
         self.usage = Usage()
         self.tool_calls = 0
         self.task = ""
+        # Persistence hooks (the session recorder): every appended message, and
+        # the moment right before a compaction replaces the history.
+        self.on_message = on_message or (lambda m: None)
+        self.on_compact = on_compact or (lambda a: None)
 
     # ------------------------------------------------------------------
     def _emit(self, kind, **data) -> None:
@@ -101,15 +107,33 @@ class Agent:
     def _append(self, msg: Message, at_least: int = 0) -> None:
         self.messages.append(msg)
         self.context.count(msg, at_least)
+        self.on_message(msg)
 
     def message_tokens(self) -> list[tuple[str, int, bool]]:
         """(role, tokens, measured) for every message in the current history."""
         return [(m.role, (c := self.context.count(m)).tokens, c.measured) for m in self.messages]
 
-    def run(self, task: str) -> RunResult:
+    def run(self, task: str, history: list[Message] | None = None) -> RunResult:
+        """Run ``task``. With ``history`` (a resumed session), the task is a
+        follow-up instruction appended to that conversation."""
         start = time.monotonic()
         self.task = task
-        self._append(Message("user", [TextBlock(task)]))
+        if history:
+            self.messages = list(history)
+            for m in self.messages:
+                self.context.count(m)
+            if self.messages[-1].role == "user":
+                # The last user message was never answered (the run stopped
+                # after tool results): add the new instruction to it. The store
+                # keeps it as its own row and merges the two when loading.
+                last = self.messages.pop()
+                self.messages.append(Message("user", [*last.content, TextBlock(task)]))
+                self.context.count(self.messages[-1])
+                self.on_message(Message("user", [TextBlock(task)]))
+            else:
+                self._append(Message("user", [TextBlock(task)]))
+        else:
+            self._append(Message("user", [TextBlock(task)]))
         specs = [t.spec() for t in self.tools.values()]
         malformed = continuations = 0
         turns = 0
@@ -198,6 +222,7 @@ class Agent:
         if summary is None:
             summary = fallback_summary(self.messages)
         todos = list(getattr(self.ctx, "todos", None) or [])
+        self.on_compact(self)
         self.messages = []
         self.context.reset()
         self._append(resume_message(self.task, summary, todos))
