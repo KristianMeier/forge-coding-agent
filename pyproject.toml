@@ -12,15 +12,22 @@ dependencies = [
     "textual>=8.2.8",
 ]
 
+[project.optional-dependencies]
+# The learning site (docker compose up). Not needed for the terminal version.
+web = ["fastapi>=0.167", "uvicorn>=0.56", "psycopg[binary,pool]>=3.3"]
+
 [project.scripts]
 forge = "forge.cli:main"
 
 [dependency-groups]
-dev = ["pytest>=8.0"]
+dev = ["pytest>=8.0", "forge[web]", "httpx>=0.28"]
 
 [build-system]
 requires = ["hatchling"]
 build-backend = "hatchling.build"
+
+[tool.uv.sources]
+forge = { workspace = true }
 
 [tool.hatch.build.targets.wheel]
 packages = ["forge"]

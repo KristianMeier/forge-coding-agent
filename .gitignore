@@ -10,3 +10,5 @@ build/
 .env.*
 !.env.example
 bench-results/
+node_modules/
+frontend/dist/

@@ -16,13 +16,27 @@ kontrolleret, men den er endnu ikke kørt med en rigtig model (se [Resultater](#
 | 4 | Sessioner i SQLite: genoptag og fortryd | ✅ (bygget ud fra arkitekturen) |
 | 5 | TUI (textual) og `fetch_url` | ✅ (bygget ud fra arkitekturen) |
 | 6 | Benchmark: indbygget suite, rapport, SWE-bench-forudsigelser | ✅ bygget ud fra arkitekturen, ❌ ikke kørt med rigtig model |
+| 7 | Læringsside: React, FastAPI og PostgreSQL i Docker | ✅ |
+
+## Se, hvordan forge virker
+
+```bash
+docker compose up --build             # åbn http://localhost:8095
+```
+
+![Læringssiden: diagrammet viser, at reglerne afviser at læse .env](docs/laeringsside.jpg)
+
+Siden kræver kun Docker, ingen API-nøgle. Den viser fire gennemgange trin for trin, lader dig prøve reglerne og
+viser koden bag hvert trin. Læs mere under [Læringssiden](#læringssiden).
 
 ## Quickstart
+
+Terminalversionen, som løser rigtige opgaver:
 
 ```bash
 git clone https://github.com/KristianMeier/forge-coding-agent && cd forge-coding-agent
 uv sync
-uv run pytest -q                      # 198 tests, ingen nøgle eller netværk nødvendig
+uv run pytest -q                      # 225 tests, ingen nøgle eller netværk nødvendig
 ant auth login                        # eller: kopiér .env.example og sæt ANTHROPIC_API_KEY
 # Docker skal køre (standard-sandbox). Uden Docker: tilføj --sandbox none (ingen isolation).
 uv run forge --repo path/til/repo --mode auto-edit                  # TUI'en
@@ -33,11 +47,11 @@ uv run forge run "ret den fejlende test" --repo path/til/repo --mode auto-edit  
 
 Benchmarken er **ikke kørt med en rigtig model endnu** (det kræver credentials og koster penge), så der er
 ingen løsningsrate for forge at vise. Tabellen indeholder kun tal, der faktisk er målt (Windows 11, Python
-3.12, Docker 29.5, 2026-12-09 til 2026-12-11). Ingen tal er eksempeltal. Rækker markeret *simuleret* er kørt med den falske model.
+3.12, Docker 29.5, 2026-12-09 til 2026-12-12). Ingen tal er eksempeltal. Rækker markeret *simuleret* er kørt med den falske model.
 
 | Måling | Resultat | Målt? |
 |---|---|---|
-| Tests i alt | **197 bestået, 0 fejlet, 1 sprunget over** (den betalte live-test) | ✅ målt 2026-12-11 (i fase 3 havde 1 af 5 kørsler 3 Docker-fejl, se nedenfor) |
+| Tests i alt | **224 bestået, 0 fejlet, 1 sprunget over** (den betalte live-test) | ✅ målt 2026-12-12 (Docker genstartede under en tidligere kørsel og gav 3 fejl, se nedenfor) |
 | Farlige kommandoer fanget af politik-laget (git push, rm -rf, pakkeinstallation, netværk) | **26 / 26** | ✅ målt |
 | Falske positiver på harmløse kommandoer | **0 / 14** | ✅ målt |
 | Forsøg på at skrive uden for repoet i `auto`-tilstand, hvor approveren siger ja til alt | **4 / 4 afvist**, brugeren blev aldrig spurgt | ✅ målt (symlink-variant ikke kørt, se nedenfor) |
@@ -65,6 +79,32 @@ Flag: `--model` (standard `claude-sonnet-5-5`), `--effort low|medium|high|xhigh|
 `--context-budget` (standard 200.000 tokens), `--compact-at` (standard 0,8), `--web` (slår `fetch_url` til),
 `--resume`, `--no-session` og `-v` for fuldt værktøjsoutput og kontekstforbrug efter hver tur. `forge` uden
 kommando tager de samme flag (undtagen `-v`) og åbner TUI'en.
+
+## Læringssiden
+
+To containere, beskrevet i `compose.yaml`:
+
+```
+browser ── http://localhost:8095 ──> web (FastAPI + færdigbygget React) ──> db (PostgreSQL)
+```
+
+- **Det er optagelser af rigtige kørsler.** Kun modellens svar er skrevet på forhånd (`web/demos.py`). Agent-løkken,
+  reglerne, værktøjerne, testkørslerne, `git push` og ændringerne er forges egen kode (`web/recorder.py`).
+  Første gang containeren starter, bliver de fire gennemgange kørt og gemt. Det sker igen, når koden ændrer sig.
+- **Tabeller:** `demos`, `runs` (én pr. svar, du kan give) og `steps`. `policy_checks` husker de seneste
+  forsøg i "Prøv reglerne". Skemaet ligger i `web/schema.sql`. Data overlever en genstart;
+  `docker compose down -v` sletter dem.
+- **"Prøv reglerne" kører aldrig noget.** Den spørger den samme `Policy`-klasse, som terminalen bruger.
+- **Koden på siden** hentes fra den installerede pakke, så den altid passer til det, der kører.
+- **Låst ned:** siden kan kun nås fra din egen maskine, databasen har ingen åben port, og web-containeren kører
+  uden root, med skrivebeskyttet filsystem. Gennemgangenes kommandoer kører i web-containeren selv og ikke i en
+  container pr. kørsel som i terminalen.
+- Port optaget? Sæt `FORGE_PORT` i `.env`.
+
+Terminalversionen er ikke pakket i en container. Den starter selv containere, og det ville kræve at give den adgang
+til hele Docker på maskinen.
+
+Til udvikling af frontenden: `docker compose up -d`, derefter `cd frontend && npm install && npm run dev`.
 
 ## TUI
 
@@ -239,6 +279,8 @@ forge/
   bench/runner.py     kører solvere (agent, oracle, null) og gemmer resultater
   bench/report.py     Markdown-rapport med konfidensinterval og prisoverslag
   bench/swebench.py   forudsigelser til SWE-bench-harnessen
+  web/                læringssiden: optagelser, database og API
+frontend/             læringssidens React-app (TypeScript, Vite)
   agent/prompts.py    systemprompt og indlæsning af AGENTS.md
   tools/              read_file, write_file, edit_file, list_dir, glob, grep, find_symbol, bash, todo_write
   providers/          base.py (neutrale typer), anthropic.py, openai_compat.py, fake.py
@@ -321,6 +363,9 @@ lokalt git-spejl, så ingen test henter noget fra GitHub.
 > Windows: ligger projektet i en meget dyb mappe, kan `jsonschema` ramme grænsen for stilængde. Peg i så fald
 > `UV_PROJECT_ENVIRONMENT` på en kortere sti.
 
+`test_learning_site.py` optager gennemgangene og tjekker, at forklaringerne passer til det, der faktisk sker. API'et
+testes mod en rigtig PostgreSQL i Docker. Frontendens logik har sine egne tests: `cd frontend && npm test`.
+
 ## Hvad gik galt
 
 - **Ingen målinger med en rigtig model endnu.** Benchmarken er klar, men der var ingen credentials på
@@ -334,6 +379,11 @@ lokalt git-spejl, så ingen test henter noget fra GitHub.
 - **SWE-bench i standard-imaget:** agenten kan læse og rette, men som regel ikke køre projektets tests, fordi
   afhængighederne mangler. Det kræver et miljø-image via `--image`. Nøglenavnene i harnessens `results.json`
   står ikke i dokumentationen, så de læses med flere mulige navne.
+- **Reglerne har et hul, som læringssiden viser frem.** Beskyttede filer som `.env` er kun beskyttet mod
+  filværktøjerne. `bash: cat .env` er tilladt i `auto`, så modellen kan se indholdet. Containeren har som standard
+  intet netværk, så kommandoen kan ikke selv sende det videre.
+- **Docker-fejlen fra fase 3 kom igen** i 1 af 2 fulde kørsler i fase 7, med samme tre tests. Denne gang kunne
+  årsagen ses: Docker Desktop genstartede undervejs, så forbindelsen var væk.
 - **To fejl, som testene fangede i fase 6:** instansvalideringen lod `../evil` slippe igennem som reponavn, og
   på Windows blev git-checkouts ikke slettet, fordi git gør objektfiler skrivebeskyttede.
 - **TUI'en er kun testet headless.** Den er ikke prøvet af et menneske i en rigtig terminal endnu, og `Esc`
