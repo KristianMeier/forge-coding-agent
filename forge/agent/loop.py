@@ -7,6 +7,7 @@ crash the loop: every failure becomes an ``is_error`` tool result.
 
 from __future__ import annotations
 
+import threading
 import time
 from dataclasses import dataclass, field
 from typing import Any, Callable, Literal
@@ -95,6 +96,12 @@ class Agent:
         # the moment right before a compaction replaces the history.
         self.on_message = on_message or (lambda m: None)
         self.on_compact = on_compact or (lambda a: None)
+        self._cancel = threading.Event()
+
+    def cancel(self) -> None:
+        """Ask a running ``run`` (in another thread, e.g. the TUI) to stop at
+        the next safe point: before the next model call or tool call."""
+        self._cancel.set()
 
     # ------------------------------------------------------------------
     def _emit(self, kind, **data) -> None:
@@ -118,6 +125,7 @@ class Agent:
         follow-up instruction appended to that conversation."""
         start = time.monotonic()
         self.task = task
+        self._cancel.clear()
         if history:
             self.messages = list(history)
             for m in self.messages:
@@ -143,6 +151,8 @@ class Agent:
                              self.context.compactions, self.context.peak)
 
         while turns < self.max_turns:
+            if self._cancel.is_set():
+                return result("interrupted")
             turns += 1
             self._emit("turn", n=turns)
             if self.context.should_compact(self.messages, self.system, specs):
@@ -190,7 +200,9 @@ class Agent:
                 ]
             else:
                 try:
-                    results = [self._run_tool(u) for u in uses]
+                    # Every tool_use needs a result, also the ones skipped after a cancel.
+                    results = [ToolResultBlock(u.id, "cancelled by the user", True) if self._cancel.is_set()
+                               else self._run_tool(u) for u in uses]
                 except KeyboardInterrupt:
                     results = [ToolResultBlock(u.id, "interrupted by the user", True) for u in uses]
                     self._append(Message("user", results))

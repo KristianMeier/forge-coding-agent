@@ -9,6 +9,7 @@ dependencies = [
     "openai>=1.0",
     "jsonschema>=4.0",
     "rich>=13.0",
+    "textual>=8.2.8",
 ]
 
 [project.scripts]

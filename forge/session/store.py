@@ -151,7 +151,9 @@ class SessionStore:
         ignore = self.path.parent / ".gitignore"
         if self.path.parent.name == ".forge" and not ignore.exists():
             ignore.write_text("# forge session data; never commit it\n*\n", encoding="utf-8")
-        self.db = sqlite3.connect(self.path)
+        # The TUI runs the agent in a worker thread. Access is still serialized
+        # (one run at a time), so sharing the connection across threads is safe.
+        self.db = sqlite3.connect(self.path, check_same_thread=False)
         self.db.row_factory = sqlite3.Row
         self.db.execute("PRAGMA foreign_keys = ON")
         self.db.execute("PRAGMA journal_mode = WAL")

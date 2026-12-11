@@ -1,10 +1,11 @@
-"""Command-line entry point: `forge run "task"`, `forge sessions`, `forge show`, `forge undo`."""
+"""Command-line entry point: `forge` (TUI), `forge run "task"`, `forge sessions|show|undo`."""
 
 from __future__ import annotations
 
 import argparse
 import datetime as dt
 import sys
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -16,44 +17,54 @@ from .agent.context import ContextManager, default_budget
 from .agent.loop import Agent
 from .agent.prompts import build_system_prompt
 from .providers import ProviderError, make_provider
+from .providers.base import Provider
 from .sandbox.base import Executor
 from .sandbox.docker import DEFAULT_IMAGE, DockerExecutor, docker_available
 from .sandbox.local import LocalExecutor
-from .session import SessionNotFound, SessionStore, begin_run, undo_run
+from .session import SessionNotFound, SessionRecorder, SessionStore, begin_run, undo_run
 from .sandbox.policy import Mode, PermissionGate, deny_without_terminal, load_policy, load_toml, user_config_path
 from .tools import Tool, ToolContext, default_tools
 from .ui import RichRenderer
 
 
+def add_agent_options(p: argparse.ArgumentParser) -> None:
+    """Options shared by `forge run` and the TUI."""
+    p.add_argument("--repo", default=".", help="repository root (default: current directory)")
+    p.add_argument("--provider", default="anthropic", choices=["anthropic", "openai", "ollama"])
+    p.add_argument("--model", default=None, help="model id (default: claude-sonnet-5-5 for anthropic)")
+    p.add_argument("--base-url", default=None, help="endpoint for the OpenAI-compatible provider")
+    p.add_argument("--effort", default="medium", choices=["low", "medium", "high", "xhigh", "max"],
+                   help="Anthropic effort level")
+    p.add_argument("--mode", default=None, choices=[m.value for m in Mode],
+                   help="ask: confirm edits and commands; auto-edit: confirm commands; auto: allow all "
+                        "in the sandbox (policy rules still ask). Default from config, else ask")
+    p.add_argument("--sandbox", default="docker", choices=["docker", "none"],
+                   help="where bash runs. 'none' runs on the host with no isolation")
+    p.add_argument("--image", default=None, help=f"sandbox image (default {DEFAULT_IMAGE})")
+    p.add_argument("--network", action="store_true", help="give the sandbox network access (off by default)")
+    p.add_argument("--web", action="store_true", help="enable the fetch_url tool (asks before every fetch)")
+    p.add_argument("--max-turns", type=int, default=60)
+    p.add_argument("--context-budget", type=int, default=None,
+                   help="tokens the conversation may use before it is compacted "
+                        "(default: 200,000, or 100,000 for claude-haiku-5-5, capped at the model's window)")
+    p.add_argument("--compact-at", type=float, default=0.8,
+                   help="compact when the context passes this fraction of the budget (default 0.8)")
+    p.add_argument("--resume", metavar="SESSION", default=None,
+                   help="continue a stored session ('last' or an id prefix)")
+    p.add_argument("--no-session", action="store_true", help="do not store the run in .forge/sessions.db")
+
+
 def build_parser() -> argparse.ArgumentParser:
-    p = argparse.ArgumentParser(prog="forge", description="A measured coding agent.")
+    p = argparse.ArgumentParser(prog="forge", description="A measured coding agent. With no command: the TUI.")
     sub = p.add_subparsers(dest="command")
 
-    run = sub.add_parser("run", help="run one task")
-    run.add_argument("task", help="what the agent should do")
-    run.add_argument("--repo", default=".", help="repository root (default: current directory)")
-    run.add_argument("--provider", default="anthropic", choices=["anthropic", "openai", "ollama"])
-    run.add_argument("--model", default=None, help="model id (default: claude-sonnet-5-5 for anthropic)")
-    run.add_argument("--base-url", default=None, help="endpoint for the OpenAI-compatible provider")
-    run.add_argument("--effort", default="medium", choices=["low", "medium", "high", "xhigh", "max"],
-                     help="Anthropic effort level")
-    run.add_argument("--mode", default=None, choices=[m.value for m in Mode],
-                     help="ask: confirm edits and commands; auto-edit: confirm commands; auto: allow all "
-                          "in the sandbox (policy rules still ask). Default from config, else ask")
-    run.add_argument("--sandbox", default="docker", choices=["docker", "none"],
-                     help="where bash runs. 'none' runs on the host with no isolation")
-    run.add_argument("--image", default=None, help=f"sandbox image (default {DEFAULT_IMAGE})")
-    run.add_argument("--network", action="store_true", help="give the sandbox network access (off by default)")
-    run.add_argument("--max-turns", type=int, default=60)
-    run.add_argument("--context-budget", type=int, default=None,
-                     help="tokens the conversation may use before it is compacted "
-                          "(default: 200,000, or 100,000 for claude-haiku-5-5, capped at the model's window)")
-    run.add_argument("--compact-at", type=float, default=0.8,
-                     help="compact when the context passes this fraction of the budget (default 0.8)")
-    run.add_argument("--resume", metavar="SESSION", default=None,
-                     help="continue a stored session ('last' or an id prefix) with TASK as the follow-up")
-    run.add_argument("--no-session", action="store_true", help="do not store this run in .forge/sessions.db")
+    run = sub.add_parser("run", help="run one task in plain (script-friendly) mode")
+    run.add_argument("task", help="what the agent should do (with --resume: the follow-up)")
+    add_agent_options(run)
     run.add_argument("-v", "--verbose", action="store_true", help="show full tool output")
+
+    tui = sub.add_parser("tui", help="the full-screen interface (same as plain `forge`)")
+    add_agent_options(tui)
 
     ls = sub.add_parser("sessions", help="list stored sessions in a repository")
     ls.add_argument("--repo", default=".")
@@ -101,12 +112,77 @@ def make_executor(args: argparse.Namespace, root: Path, sandbox_cfg: dict[str, A
     )
 
 
-def cmd_run(args: argparse.Namespace) -> int:
-    console = Console(highlight=False)
+class SetupError(Exception):
+    def __init__(self, message: str, code: int = 2) -> None:
+        super().__init__(message)
+        self.code = code
+
+
+@dataclass
+class Workspace:
+    """Everything a run needs, built once from the command line. The TUI keeps
+    one for its whole lifetime and runs many tasks in it."""
+
+    root: Path
+    provider: Provider
+    policy: Any
+    executor: Executor
+    ctx: ToolContext
+    system: str
+    tools: list[Tool]
+    budget: int
+    compact_at: float
+    max_turns: int
+    store: SessionStore | None = None
+
+    @property
+    def status_line(self) -> str:
+        net = " +net" if self.executor.network else ""
+        web = " +web" if any(t.name == "fetch_url" for t in self.tools) else ""
+        return (f"forge | {self.provider.name}/{self.provider.model} | mode {self.policy.mode.value} | "
+                f"sandbox {self.executor.name}{net}{web}")
+
+    def make_agent(self, approver, on_event=None, recorder: SessionRecorder | None = None) -> Agent:
+        self.ctx.before_write = recorder.before_write if recorder else None
+        return Agent(
+            self.provider,
+            self.tools,
+            self.ctx,
+            system=self.system,
+            gate=PermissionGate(self.policy, self.root, approver),
+            max_turns=self.max_turns,
+            on_event=on_event,
+            context=ContextManager(self.budget, compact_at=self.compact_at),
+            on_message=recorder.on_message if recorder else None,
+            on_compact=recorder.on_compact if recorder else None,
+        )
+
+    def begin(self, task: str, resume: str | None) -> tuple[SessionRecorder | None, list, bool]:
+        if self.store is None:
+            if resume:
+                raise SetupError("--resume needs the session store; drop --no-session")
+            return None, [], False
+        try:
+            return begin_run(self.store, self.root, task, self.provider.name, self.provider.model, self.system,
+                             resume=resume)
+        except SessionNotFound as e:
+            raise SetupError(str(e)) from None
+
+    def finish(self, recorder: SessionRecorder | None, agent: Agent, result) -> None:
+        if self.store is not None and recorder is not None:
+            recorder.sync_tokens(agent)
+            self.store.finish_run(recorder.session_id, result)
+
+    def close(self) -> None:
+        self.executor.close()
+        if self.store is not None:
+            self.store.close()
+
+
+def prepare(args: argparse.Namespace, console: Console) -> Workspace:
     root = Path(args.repo).resolve()
     if not root.is_dir():
-        print(f"forge: {root} is not a directory", file=sys.stderr)
-        return 2
+        raise SetupError(f"{root} is not a directory")
     kwargs = {}
     if args.provider == "anthropic":
         kwargs["effort"] = args.effort
@@ -116,70 +192,79 @@ def cmd_run(args: argparse.Namespace) -> int:
         provider = make_provider(args.provider, args.model, **kwargs)
         policy = load_policy(root, mode=args.mode)
     except (ValueError, OSError) as e:
-        print(f"forge: {e}", file=sys.stderr)
-        return 2
-
+        raise SetupError(str(e)) from None
     sandbox_cfg = load_toml(user_config_path()).get("sandbox", {})
     executor = make_executor(args, root, sandbox_cfg, console)
     if executor is None:
-        return 2
+        raise SetupError("no sandbox")
+    return Workspace(
+        root=root,
+        provider=provider,
+        policy=policy,
+        executor=executor,
+        ctx=ToolContext(root=root, executor=executor),
+        system=build_system_prompt(root, sandbox=executor.name, network=executor.network),
+        tools=default_tools(web=args.web),
+        budget=args.context_budget or default_budget(provider.model),
+        compact_at=args.compact_at,
+        max_turns=args.max_turns,
+        store=None if args.no_session else SessionStore.for_repo(root),
+    )
 
-    ctx = ToolContext(root=root, executor=executor)
-    renderer = RichRenderer(console=console, verbose=args.verbose)
-    console.print(f"[dim]forge | {provider.name}/{provider.model} | mode {policy.mode.value} | "
-                  f"sandbox {executor.name}{' +net' if executor.network else ''}[/]")
-    budget = args.context_budget or default_budget(provider.model)
-    system = build_system_prompt(root, sandbox=executor.name, network=executor.network)
-    store = recorder = None
-    history: list = []
-    if not args.no_session:
-        store = SessionStore.for_repo(root)
-        try:
-            recorder, history, stripped = begin_run(store, root, args.task, provider.name, provider.model, system,
-                                                    resume=args.resume)
-        except SessionNotFound as e:
+
+def cmd_run(args: argparse.Namespace) -> int:
+    console = Console(highlight=False)
+    try:
+        ws = prepare(args, console)
+    except SetupError as e:
+        if str(e) != "no sandbox":
             print(f"forge: {e}", file=sys.stderr)
-            executor.close()
-            store.close()
-            return 2
-        ctx.before_write = recorder.before_write
+        return e.code
+    try:
+        recorder, history, stripped = ws.begin(args.task, args.resume)
+    except SetupError as e:
+        print(f"forge: {e}", file=sys.stderr)
+        ws.close()
+        return e.code
+    renderer = RichRenderer(console=console, verbose=args.verbose)
+    console.print(f"[dim]{ws.status_line}[/]")
+    if recorder is not None:
         label = "resumed" if args.resume else "session"
         console.print(f"[dim]{label} {recorder.session_id} (run {recorder.run})[/]")
-        if stripped:
-            console.print("[yellow]! model, provider or system prompt changed since the last run: earlier "
-                          "reasoning blocks are dropped, the conversation itself is kept[/]")
-    elif args.resume:
-        print("forge: --resume needs the session store; drop --no-session", file=sys.stderr)
-        executor.close()
-        return 2
-    agent = Agent(
-        provider,
-        default_tools(),
-        ctx,
-        system=system,
-        gate=PermissionGate(policy, root, make_approver(console)),
-        max_turns=args.max_turns,
-        on_event=renderer,
-        context=ContextManager(budget, compact_at=args.compact_at),
-        on_message=recorder.on_message if recorder else None,
-        on_compact=recorder.on_compact if recorder else None,
-    )
+    if stripped:
+        console.print("[yellow]! model, provider or system prompt changed since the last run: earlier "
+                      "reasoning blocks are dropped, the conversation itself is kept[/]")
+    agent = ws.make_agent(make_approver(console), on_event=renderer, recorder=recorder)
     try:
         result = agent.run(args.task, history=history or None)
+        ws.finish(recorder, agent, result)
     except ProviderError as e:
         print(f"forge: {e}", file=sys.stderr)
         return 1
     finally:
-        executor.close()
-    if store is not None and recorder is not None:
-        recorder.sync_tokens(agent)
-        store.finish_run(recorder.session_id, result)
-        store.close()
+        ws.close()
     renderer.summary(result)
     if recorder is not None:
         console.print(f"[dim]continue with: forge run --resume {recorder.session_id} \"...\"; "
                       f"revert file edits with: forge undo {recorder.session_id}[/]")
     return 0 if result.status == "done" else 1
+
+
+def cmd_tui(args: argparse.Namespace) -> int:
+    console = Console(highlight=False)
+    try:
+        ws = prepare(args, console)
+    except SetupError as e:
+        if str(e) != "no sandbox":
+            print(f"forge: {e}", file=sys.stderr)
+        return e.code
+    from .tui import ForgeApp  # textual is only imported for the TUI
+
+    try:
+        ForgeApp(ws, resume=args.resume).run()
+    finally:
+        ws.close()
+    return 0
 
 
 def _open_store(repo: str) -> SessionStore | None:
@@ -274,12 +359,12 @@ def cmd_undo(args: argparse.Namespace) -> int:
 
 def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
+    commands = {"run": cmd_run, "tui": cmd_tui, "sessions": cmd_sessions, "show": cmd_show, "undo": cmd_undo}
+    argv = list(sys.argv[1:] if argv is None else argv)
+    if not argv or (argv[0] not in commands and argv[0] not in ("-h", "--help")):
+        argv = ["tui", *argv]  # plain `forge [options]` opens the TUI
     args = parser.parse_args(argv)
-    commands = {"run": cmd_run, "sessions": cmd_sessions, "show": cmd_show, "undo": cmd_undo}
-    if args.command in commands:
-        return commands[args.command](args)
-    parser.print_help()
-    return 0
+    return commands[args.command](args)
 
 
 if __name__ == "__main__":

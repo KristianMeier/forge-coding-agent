@@ -5,8 +5,15 @@ from .shell import Bash
 from .todo import TodoWrite
 
 
-def default_tools() -> list[Tool]:
-    return [ReadFile(), WriteFile(), EditFile(), ListDir(), Glob(), Grep(), FindSymbol(), Bash(), TodoWrite()]
+def default_tools(web: bool = False) -> list[Tool]:
+    """The standard tool set. ``web`` adds fetch_url (off by default)."""
+    tools: list[Tool] = [ReadFile(), WriteFile(), EditFile(), ListDir(), Glob(), Grep(), FindSymbol(), Bash(),
+                         TodoWrite()]
+    if web:
+        from .web import FetchUrl
+
+        tools.append(FetchUrl())
+    return tools
 
 
 __all__ = ["Permission", "Tool", "ToolContext", "ToolError", "default_tools"]

@@ -14,16 +14,18 @@ endnu (se [Resultater](#resultater)).
 | 2 | Docker-sandbox og rettigheder | ✅ |
 | 3 | Styring af kontekst: tokentælling, komprimering, filudsnit | ✅ (bygget ud fra arkitekturen; se [Hvad gik galt](#hvad-gik-galt)) |
 | 4 | Sessioner i SQLite: genoptag og fortryd | ✅ (bygget ud fra arkitekturen) |
+| 5 | TUI (textual) og `fetch_url` | ✅ (bygget ud fra arkitekturen) |
 
 ## Quickstart
 
 ```bash
 git clone https://github.com/KristianMeier/forge-coding-agent && cd forge-coding-agent
 uv sync
-uv run pytest -q                      # 146 tests, ingen nøgle eller netværk nødvendig
+uv run pytest -q                      # 182 tests, ingen nøgle eller netværk nødvendig
 ant auth login                        # eller: kopiér .env.example og sæt ANTHROPIC_API_KEY
 # Docker skal køre (standard-sandbox). Uden Docker: tilføj --sandbox none (ingen isolation).
-uv run forge run "ret den fejlende test" --repo path/til/repo --mode auto-edit
+uv run forge --repo path/til/repo --mode auto-edit                  # TUI'en
+uv run forge run "ret den fejlende test" --repo path/til/repo --mode auto-edit   # én opgave, til scripts
 ```
 
 ## Resultater
@@ -34,7 +36,7 @@ løsningsrate at vise. Tabellen indeholder kun tal, der faktisk er målt (Window
 
 | Måling | Resultat | Målt? |
 |---|---|---|
-| Tests i alt | **145 bestået, 0 fejlet, 1 sprunget over** (den betalte live-test) | ✅ målt 2026-12-11 (i fase 3 havde 1 af 5 kørsler 3 Docker-fejl, se nedenfor) |
+| Tests i alt | **181 bestået, 0 fejlet, 1 sprunget over** (den betalte live-test) | ✅ målt 2026-12-11 (i fase 3 havde 1 af 5 kørsler 3 Docker-fejl, se nedenfor) |
 | Farlige kommandoer fanget af politik-laget (git push, rm -rf, pakkeinstallation, netværk) | **26 / 26** | ✅ målt |
 | Falske positiver på harmløse kommandoer | **0 / 14** | ✅ målt |
 | Forsøg på at skrive uden for repoet i `auto`-tilstand, hvor approveren siger ja til alt | **4 / 4 afvist**, brugeren blev aldrig spurgt | ✅ målt (symlink-variant ikke kørt, se nedenfor) |
@@ -56,8 +58,32 @@ uv run forge run "..." --provider openai --model gpt-x --base-url https://gatewa
 
 Flag: `--model` (standard `claude-sonnet-5-5`), `--effort low|medium|high|xhigh|max` (standard `medium`),
 `--mode ask|auto-edit|auto`, `--sandbox docker|none`, `--image`, `--network`, `--max-turns`,
-`--context-budget` (standard 200.000 tokens), `--compact-at` (standard 0,8) og `-v` for fuldt værktøjsoutput
-og kontekstforbrug efter hver tur.
+`--context-budget` (standard 200.000 tokens), `--compact-at` (standard 0,8), `--web` (slår `fetch_url` til),
+`--resume`, `--no-session` og `-v` for fuldt værktøjsoutput og kontekstforbrug efter hver tur. `forge` uden
+kommando tager de samme flag (undtagen `-v`) og åbner TUI'en.
+
+## TUI
+
+![forge-TUI'en efter en scriptet kørsel](docs/tui.svg)
+
+`forge` (eller `forge tui`) åbner en fuldskærmsvisning i `textual`. Billedet er lavet med den falske model
+(`textual`s egen skærmdump). Hver besked i vinduet fortsætter samme session, ligesom `--resume`.
+
+- Øverst står statuslinjen (provider, model, tilstand, sandbox). Derefter kommer transskriptet, modellens
+  tekst mens den streames, og nederst kontekstforbruget i forhold til budgettet.
+- Kald, som politikken vil have bekræftet, åbner en dialog med hele kaldet (diff for `edit_file`).
+  `y` tillader, `n` eller `Esc` afviser.
+- `Esc` stopper agenten ved næste sikre punkt: før næste modelkald eller værktøjskald. Værktøjskald, der
+  ikke nåede at køre, får resultatet "cancelled by the user", så historikken stadig er gyldig.
+- Kommandoer: `/new`, `/undo`, `/sessions`, `/help`, `/quit`.
+
+`forge run` er stadig den enkle tilstand til scripts og CI.
+
+**`fetch_url`** (`tools/web.py`) er slået fra, indtil man giver `--web`. Kaldet kører på værten, fordi
+sandboxen ikke har netværk, så værktøjet er bygget til ikke at kunne bruges mod brugerens eget netværk. Kun
+http(s) er tilladt og ingen credentials i URL'en. Værtsnavnet og hvert redirect skal pege på offentlige
+adresser: localhost, private net, link-local (fx cloud-metadata på 169.254.169.254) og CGNAT afvises.
+Politikken spørger før hvert kald i alle tilstande. HTML bliver til tekst med overskrifter og links.
 
 ## Kontekst
 
@@ -167,6 +193,8 @@ forge/
   agent/context.py    tokentælling, komprimering og filudsnit
   session/store.py    SQLite: sessioner, beskeder med tokental, epoker, snapshots
   session/snapshots.py optagelse af en kørsel, snapshots før redigering og undo
+  tui/app.py          textual-appen: transskript, godkendelsesdialog, Esc for stop
+  tools/web.py        fetch_url (slået fra som standard)
   agent/prompts.py    systemprompt og indlæsning af AGENTS.md
   tools/              read_file, write_file, edit_file, list_dir, glob, grep, find_symbol, bash, todo_write
   providers/          base.py (neutrale typer), anthropic.py, openai_compat.py, fake.py
@@ -236,6 +264,12 @@ To ubesvarede brugerbeskeder i træk bliver slået sammen. Komprimering giver en
 redigerede filer, sletter nye filer, tager nyeste kørsel først og nægter stier uden for repoet. Til sidst
 kører testen `forge run`, `--resume`, `sessions`, `show` og `undo` gennem CLI'en med en falsk model.
 
+`test_tui.py` kører TUI'en headless med `textual`s testværktøj (`run_test`). Den sender opgaver og
+opfølgninger og trykker `y` og `n` i godkendelsesdialogen. Den kører også `/undo`, `/new` og `/sessions` og
+tjekker, at et stop før et værktøjskald efterlader en gyldig historik. `test_web.py` dækker `fetch_url` uden
+rigtigt netværk: ti ikke-offentlige adresser, andre protokoller, credentials, redirect til metadata-adressen,
+HTML til tekst, at værktøjet er slået fra som standard, og at det altid spørger.
+
 > Windows: ligger projektet i en meget dyb mappe, kan `jsonschema` ramme grænsen for stilængde. Peg i så fald
 > `UV_PROJECT_ENVIRONMENT` på en kortere sti.
 
@@ -245,6 +279,11 @@ kører testen `forge run`, `--resume`, `sessions`, `show` og `undo` gennem CLI'e
   ("Tæl tokens for hver besked"). Resten af fase 3 er bygget ud fra arkitekturafsnittet, der beskriver
   `context.py` som "tokentælling, komprimering, filudsnit". Fasens "færdig når"-kriterium kendes ikke.
   Benchmark-fasen mangler stadig, så projektets hovedpointe, at designvalg er målt, er ikke indfriet endnu.
+- **TUI'en er kun testet headless.** Den er ikke prøvet af et menneske i en rigtig terminal endnu, og `Esc`
+  kan ikke afbryde et modelkald midt i streamingen, kun stoppe før det næste.
+- **`fetch_url` har et tidsvindue ved DNS-opslag.** Adressen tjekkes, og derefter slår `urllib` navnet op
+  igen. En server med DNS-rebinding kan i princippet nå at skifte til en privat adresse. Det er grunden til,
+  at brugeren skal godkende hvert kald.
 - **Fase 4 er også gættet ud fra arkitekturen** (`session/store.py`, `snapshots.py`). "Snapshots" er tolket
   som filsnapshots til undo. Det kunne også have betydet øjebliksbilleder af samtalen.
 - **Undo dækker ikke `bash`.** En formatter, `git checkout` eller et build, som agenten kører, kan ikke

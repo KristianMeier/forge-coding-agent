@@ -121,6 +121,8 @@ class Policy:
                 return Verdict("allow")
             return Verdict("ask", f"mode '{self.mode.value}' confirms every edit")
         # EXEC
+        if getattr(tool, "network", False):  # fetch_url: leaves the machine, so always ask
+            return Verdict("ask", f"network access: {tool.describe_call(args)}")
         v = self.check_command(str(args.get("command", "")))
         if v:
             return v
