@@ -59,6 +59,7 @@ class RichRenderer:
             f"\n[{color}]{r.status}[/] - {r.turns} turns, {r.tool_calls} tool calls, "
             f"{u.input_tokens + u.cache_read_input_tokens + u.cache_creation_input_tokens:,} in / "
             f"{u.output_tokens:,} out tokens (cache read {u.cache_read_input_tokens:,}), {r.seconds:.1f}s"
+            + (f", ${u.cost:.4f}" if u.cost is not None else "")
         )
         if r.peak_context or r.compactions:
             c.print(f"[dim]largest prompt {r.peak_context:,} tokens, {r.compactions} compaction(s)[/]")

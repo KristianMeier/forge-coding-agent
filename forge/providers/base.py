@@ -64,12 +64,15 @@ class Usage:
     output_tokens: int = 0
     cache_read_input_tokens: int = 0
     cache_creation_input_tokens: int = 0
+    cost: float | None = None  # USD, when the provider reports it
 
     def __iadd__(self, other: "Usage") -> "Usage":
         self.input_tokens += other.input_tokens
         self.output_tokens += other.output_tokens
         self.cache_read_input_tokens += other.cache_read_input_tokens
         self.cache_creation_input_tokens += other.cache_creation_input_tokens
+        if other.cost is not None:
+            self.cost = (self.cost or 0.0) + other.cost
         return self
 
 

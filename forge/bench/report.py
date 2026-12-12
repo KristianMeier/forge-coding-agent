@@ -25,6 +25,8 @@ PRICES = {
 
 
 def cost(r: Record) -> float | None:
+    if r.cost_usd is not None:
+        return r.cost_usd
     p = PRICES.get(r.model)
     if p is None:
         return None
@@ -121,8 +123,8 @@ def markdown(records: list[Record], title: str = "Benchmark results") -> str:
             f"| {s.mean_turns:.1f} | {s.mean_tool_calls:.1f} | {s.mean_prompt_tokens:,.0f} "
             f"| {s.mean_output_tokens:,.0f} | {s.cache_share:.0%} | {s.mean_seconds:.0f}s "
             f"| {_money(s.total_cost)} | {_money(s.cost_per_solved)} |")
-    lines += ["", "Turns, tool calls, tokens and time are means per attempt. Cost is estimated from token counts "
-              "and list prices (`forge/bench/report.py`).", ""]
+    lines += ["", "Turns, tool calls, tokens and time are means per attempt. Cost is what the provider "
+              "billed, or an estimate from list prices (`forge/bench/report.py`) when it does not say.", ""]
 
     labels = [s.label for s in sums]
     by_task: dict[str, dict[str, list[Record]]] = defaultdict(lambda: defaultdict(list))

@@ -61,6 +61,7 @@ class Record:
     output_tokens: int = 0
     cache_read_tokens: int = 0
     cache_write_tokens: int = 0
+    cost_usd: float | None = None  # what the provider billed, when it says so
     peak_context: int = 0
     compactions: int = 0
     seconds: float = 0.0
@@ -208,6 +209,7 @@ def run_attempt(task: Task, solver: Solver, attempt: int, sandbox: SandboxSpec, 
                 rec.turns, rec.tool_calls = result.turns, result.tool_calls
                 rec.input_tokens, rec.output_tokens = u.input_tokens, u.output_tokens
                 rec.cache_read_tokens, rec.cache_write_tokens = u.cache_read_input_tokens, u.cache_creation_input_tokens
+                rec.cost_usd = u.cost
                 rec.peak_context, rec.compactions = result.peak_context, result.compactions
             rec.patch = make_patch(task.repo, workdir)
 

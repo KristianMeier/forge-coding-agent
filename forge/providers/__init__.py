@@ -15,6 +15,10 @@ def make_provider(name: str, model: str | None = None, **kwargs) -> Provider:
         if not model:
             raise ValueError("the OpenAI-compatible provider needs --model")
         return OpenAICompatProvider(model=model, **kwargs)
+    if name == "openrouter":
+        from .openrouter import DEFAULT_MODEL, OpenRouterProvider
+
+        return OpenRouterProvider(model=model or DEFAULT_MODEL, **kwargs)
     raise ValueError(f"unknown provider: {name}")
 
 

@@ -13,6 +13,13 @@ FIXTURES = Path(__file__).parent / "fixtures"
 PY = Path(sys.executable).as_posix()
 
 
+@pytest.fixture(autouse=True)
+def no_real_keys(monkeypatch):
+    """The developer's own .env must never reach a test: a key in it would cost money."""
+    monkeypatch.setattr("forge.env.env_files", lambda: [])
+    monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
+
+
 @pytest.fixture
 def repo(tmp_path: Path) -> Path:
     """A fresh copy of the buggy fixture repo."""

@@ -15,7 +15,7 @@ kontrolleret, men den er endnu ikke kørt med en rigtig model (se [Resultater](#
 | 3 | Styring af kontekst: tokentælling, komprimering, filudsnit | ✅ (bygget ud fra arkitekturen; se [Hvad gik galt](#hvad-gik-galt)) |
 | 4 | Sessioner i SQLite: genoptag og fortryd | ✅ (bygget ud fra arkitekturen) |
 | 5 | TUI (textual) og `fetch_url` | ✅ (bygget ud fra arkitekturen) |
-| 6 | Benchmark: indbygget suite, rapport, SWE-bench-forudsigelser | ✅ bygget ud fra arkitekturen, ❌ ikke kørt med rigtig model |
+| 6 | Benchmark: indbygget suite, rapport, SWE-bench-forudsigelser | ✅ bygget ud fra arkitekturen, kun kørt én gang med en gratis model |
 | 7 | Læringsside: React, FastAPI og PostgreSQL i Docker | ✅ |
 
 ## Se, hvordan forge virker
@@ -36,22 +36,24 @@ Terminalversionen, som løser rigtige opgaver:
 ```bash
 git clone https://github.com/KristianMeier/forge-coding-agent && cd forge-coding-agent
 uv sync
-uv run pytest -q                      # 225 tests, ingen nøgle eller netværk nødvendig
-ant auth login                        # eller: kopiér .env.example og sæt ANTHROPIC_API_KEY
+uv run pytest -q                      # 243 tests, ingen nøgle eller netværk nødvendig
+cp .env.example .env                  # sæt OPENROUTER_API_KEY (eller ANTHROPIC_API_KEY, eller kør `ant auth login`)
 # Docker skal køre (standard-sandbox). Uden Docker: tilføj --sandbox none (ingen isolation).
-uv run forge --repo path/til/repo --mode auto-edit                  # TUI'en
-uv run forge run "ret den fejlende test" --repo path/til/repo --mode auto-edit   # én opgave, til scripts
+# Uden --provider openrouter bruger forge Anthropic direkte.
+uv run forge --provider openrouter --repo path/til/repo --mode auto-edit         # TUI'en
+uv run forge run "ret den fejlende test" --provider openrouter --repo path/til/repo --mode auto-edit   # én opgave
 ```
 
 ## Resultater
 
-Benchmarken er **ikke kørt med en rigtig model endnu** (det kræver credentials og koster penge), så der er
-ingen løsningsrate for forge at vise. Tabellen indeholder kun tal, der faktisk er målt (Windows 11, Python
+Benchmarken er kun kørt **én gang med en gratis model**. Det viser, at forge virker med en rigtig model, men ét
+forsøg pr. opgave er for lidt til en løsningsrate. Sammenligningen af betalte modeller mangler. Tabellen indeholder kun tal, der faktisk er målt (Windows 11, Python
 3.12, Docker 29.5, 2026-12-09 til 2026-12-12). Ingen tal er eksempeltal. Rækker markeret *simuleret* er kørt med den falske model.
 
 | Måling | Resultat | Målt? |
 |---|---|---|
-| Tests i alt | **224 bestået, 0 fejlet, 1 sprunget over** (den betalte live-test) | ✅ målt 2026-12-12 (Docker genstartede under en tidligere kørsel og gav 3 fejl, se nedenfor) |
+| Tests i alt | **242 bestået, 0 fejlet, 1 sprunget over** (den betalte live-test) | ✅ målt 2026-12-12 (Docker genstartede under en tidligere kørsel og gav 3 fejl, se nedenfor) |
+| Den indbyggede suite med en gratis model (`meta/muse-ember-1.1:free` via OpenRouter), ét forsøg pr. opgave | **7 / 8 løst**, 0 dollars | ✅ målt 2026-12-12. Tre forsøg blev stoppet af modellens hastighedsgrænse: to nåede at løse opgaven først, ét gjorde ikke |
 | Farlige kommandoer fanget af politik-laget (git push, rm -rf, pakkeinstallation, netværk) | **26 / 26** | ✅ målt |
 | Falske positiver på harmløse kommandoer | **0 / 14** | ✅ målt |
 | Forsøg på at skrive uden for repoet i `auto`-tilstand, hvor approveren siger ja til alt | **4 / 4 afvist**, brugeren blev aldrig spurgt | ✅ målt (symlink-variant ikke kørt, se nedenfor) |
@@ -61,11 +63,37 @@ ingen løsningsrate for forge at vise. Tabellen indeholder kun tal, der faktisk 
 | Samme session: input sendt i alt uden / med komprimering | **4,37 M → 1,62 M tokens (−63 %)** | ✅ *simuleret*; med prompt caching er den reelle besparelse i kroner mindre |
 | Tokenestimatets præcision mod Claudes rigtige tokenizer | – | ❌ ikke målt: kræver API-adgang (`count_tokens`) |
 | Komprimeringens effekt på, om opgaven løses | – | ❌ ikke målt: kræver rigtig model og benchmark |
-| Fixture-fejl rettet af rigtig model (`claude-sonnet-5-5`) | – | ❌ ikke kørt: kræver API-nøgle og koster penge |
+| Fixture-fejl rettet af rigtig model (`claude-sonnet-5-5`) | – | ❌ ikke kørt: koster penge |
 | Kontrol af den indbyggede suite i Docker: referenceløsningerne ("oracle") | **8 / 8 løst** | ✅ målt: alle opgaver kan løses, og graderingen accepterer en rigtig løsning |
 | Samme suite uden ændringer ("null") | **0 / 8 løst** | ✅ målt: de skjulte tests fanger en manglende løsning |
-| forges løsningsrate på den indbyggede suite med `claude-sonnet-5-5` / `claude-haiku-5-5` | – | ❌ ikke kørt: kræver credentials og koster penge |
+| forges løsningsrate på den indbyggede suite med `claude-sonnet-5-5` / `claude-haiku-5-5` | – | ❌ ikke kørt: koster penge (overslag nedenfor) |
 | forges løsningsrate på SWE-bench Lite | – | ❌ ikke kørt: kræver desuden ca. 120 GB disk og SWE-bench-harnessen |
+
+### Pris med OpenRouter
+
+Priserne er hentet fra OpenRouter 2026-12-12 og pr. million tokens. "Hele testen" er 8 opgaver × 3 forsøg. Det er et
+**overslag**: det bygger på seks fuldførte kørsler med gratismodellen (i snit 4.700 nye og 16.000 cachede input-tokens
+og 2.100 output-tokens pr. opgave). En anden model kan bruge flere tokens. "Intelligens" er Artificial Analysis'
+indeks, som OpenRouter viser det.
+
+| Model | Input / output | Intelligens | Hele testen (overslag) |
+|---|---|---|---|
+| `qwen/qwen4-35b-a3b` | $0,024 / $0,144 | 25 | ca. $0,01 |
+| `z-ai/glm-5.3-flash` | $0,074 / $0,24 | 28 | ca. $0,03 |
+| `anthropic/claude-haiku-5.5` (standard) | $0,10 / $0,50 | 37 | ca. $0,04 |
+| `anthropic/claude-sonnet-5.5` | $2,00 / $10,00 | 55 | ca. $0,80 |
+
+OpenRouter sender den faktiske pris med hvert svar. Den står i slutningen af en kørsel og i benchmark-rapporten.
+
+```bash
+uv run forge bench run --provider openrouter --model z-ai/glm-5.3-flash --attempts 3
+uv run forge run "..." --provider openrouter --model meta/muse-ember-1.1:free --data-collection allow   # gratis
+```
+
+`--data-collection` er `deny` som standard: kun værter, der ikke gemmer eller træner på det, du sender, bliver brugt.
+Det kan gøre de billige modeller lidt dyrere. Gratis modeller kræver som regel `allow`, så brug dem ikke til privat kode.
+
+### Andre modeller
 
 Andre modeller via en OpenAI-kompatibel server:
 
@@ -75,7 +103,7 @@ uv run forge run "..." --provider openai --model gpt-x --base-url https://gatewa
 ```
 
 Flag: `--model` (standard `claude-sonnet-5-5`), `--effort low|medium|high|xhigh|max` (standard `medium`),
-`--mode ask|auto-edit|auto`, `--sandbox docker|none`, `--image`, `--network`, `--max-turns`,
+`--data-collection deny|allow` (kun OpenRouter), `--mode ask|auto-edit|auto`, `--sandbox docker|none`, `--image`, `--network`, `--max-turns`,
 `--context-budget` (standard 200.000 tokens), `--compact-at` (standard 0,8), `--web` (slår `fetch_url` til),
 `--resume`, `--no-session` og `-v` for fuldt værktøjsoutput og kontekstforbrug efter hver tur. `forge` uden
 kommando tager de samme flag (undtagen `-v`) og åbner TUI'en.
@@ -268,6 +296,7 @@ afviser værktøjerne selv stier uden for repoet (`ToolContext.resolve`).
 ```
 forge/
   cli.py              forge run "opgave"
+  env.py              henter API-nøgler fra forges egen .env
   ui.py               rich-visning af en kørsel
   agent/loop.py       agent-løkken
   agent/context.py    tokentælling, komprimering og filudsnit
@@ -283,7 +312,7 @@ forge/
 frontend/             læringssidens React-app (TypeScript, Vite)
   agent/prompts.py    systemprompt og indlæsning af AGENTS.md
   tools/              read_file, write_file, edit_file, list_dir, glob, grep, find_symbol, bash, todo_write
-  providers/          base.py (neutrale typer), anthropic.py, openai_compat.py, fake.py
+  providers/          base.py (neutrale typer), anthropic.py, openai_compat.py, openrouter.py, fake.py
   sandbox/            base.py (Executor-interface), docker.py, local.py, policy.py
 scripts/sim_context.py  simulering af en lang session med og uden komprimering
 tests/
@@ -314,6 +343,9 @@ Det streamer delresultater til UI'et og returnerer en hel tur. Beskederne er pro
   da Sonnet 5.5 afviser det.
 - *OpenAI-kompatibel* (`providers/openai_compat.py`): Chat Completions med tools og streaming. Den virker mod
   Ollama, LM Studio, vLLM og LiteLLM-gateways.
+- *OpenRouter* (`providers/openrouter.py`): bygger på den OpenAI-kompatible. Den sender modellens
+  `reasoning_details` uændret tilbage mellem værktøjskald, beder om prompt cache til Claude-modeller, holder en
+  samtale på samme vært og bruger den pris, OpenRouter oplyser.
 - *Fake* (`providers/fake.py`): en scriptet model til deterministiske tests.
 
 **Værktøjer**: `edit_file` er søg-og-erstat og fejler, hvis teksten ikke findes eller ikke er unik (medmindre
@@ -363,14 +395,20 @@ lokalt git-spejl, så ingen test henter noget fra GitHub.
 > Windows: ligger projektet i en meget dyb mappe, kan `jsonschema` ramme grænsen for stilængde. Peg i så fald
 > `UV_PROJECT_ENVIRONMENT` på en kortere sti.
 
+`test_openrouter.py` kører det rigtige OpenAI-SDK mod en falsk HTTP-server: cache og pris, tænkning sendt uændret
+tilbage, fejl midt i et svar og indlæsning af `.env`. Testene kan aldrig se din egen nøgle.
+
 `test_learning_site.py` optager gennemgangene og tjekker, at forklaringerne passer til det, der faktisk sker. API'et
 testes mod en rigtig PostgreSQL i Docker. Frontendens logik har sine egne tests: `cd frontend && npm test`.
 
 ## Hvad gik galt
 
-- **Ingen målinger med en rigtig model endnu.** Benchmarken er klar, men der var ingen credentials på
-  maskinen, og kørslerne koster penge. Projektets hovedpointe, at designvalg er målt, er derfor ikke indfriet
-  endnu.
+- **Kun én måling med en rigtig model.** Den gratis model løste 7 af 8 opgaver, men med ét forsøg pr. opgave og tre
+  afbrudte kørsler. Projektets hovedpointe, at designvalg er målt, er derfor ikke indfriet endnu.
+- **`.env` blev aldrig læst.** README sagde, at man kunne lægge nøglen der, men ingen kode hentede den. Det blev
+  først opdaget, da der kom en rigtig nøgle.
+- **Fejl midt i et svar blev ikke fanget** i den OpenAI-kompatible udbyder. SDK'et kaster `APIError`, og kun to af dens
+  undertyper blev håndteret. Det blev fundet, da OpenRouter-koden blev skrevet.
 - **Opgavebeskrivelsen blev afbrudt efter første punkt i fase 3** ("Tæl tokens for hver besked"). Resten af
   fase 3 og fase 4 til 6 er bygget ud fra arkitekturafsnittet. Faserækkefølgen og alle "færdig når"-kriterier
   efter fase 2 er derfor mine egne.

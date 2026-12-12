@@ -267,6 +267,7 @@ class ForgeApp(App):
         tokens = u.input_tokens + u.cache_read_input_tokens + u.cache_creation_input_tokens
         self.log_line(f"[{color}]{r.status}[/] [dim]- {r.turns} turns, {r.tool_calls} tool calls, "
                       f"{tokens:,} in / {u.output_tokens:,} out, {r.seconds:.1f}s"
+                      f"{f', ${u.cost:.4f}' if u.cost is not None else ''}"
                       f"{f', {r.compactions} compaction(s)' if r.compactions else ''}[/]")
         if r.error:
             self.log_line(f"[red]{escape(r.error)}[/]")

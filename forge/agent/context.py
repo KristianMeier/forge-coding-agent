@@ -48,12 +48,18 @@ DEFAULT_BUDGET = 200_000
 MODEL_BUDGETS = {"claude-haiku-5-5": 100_000}
 
 
+def _base_name(model: str) -> str:
+    """``anthropic/claude-haiku-5.5:batch`` (OpenRouter) -> ``claude-haiku-5-5``."""
+    vendor, _, name = model.rpartition("/")
+    return name.split(":")[0].replace(".", "-") if vendor == "anthropic" else model
+
+
 def context_window(model: str) -> int:
-    return CONTEXT_WINDOWS.get(model, DEFAULT_WINDOW)
+    return CONTEXT_WINDOWS.get(_base_name(model), DEFAULT_WINDOW)
 
 
 def default_budget(model: str) -> int:
-    return min(context_window(model), MODEL_BUDGETS.get(model, DEFAULT_BUDGET))
+    return min(context_window(model), MODEL_BUDGETS.get(_base_name(model), DEFAULT_BUDGET))
 
 
 # --------------------------------------------------------------------------

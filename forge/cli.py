@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import datetime as dt
+import re
 import sys
 import time
 from dataclasses import dataclass
@@ -17,6 +18,7 @@ from rich.prompt import Confirm
 from .agent.context import ContextManager, default_budget
 from .agent.loop import Agent
 from .agent.prompts import build_system_prompt
+from .env import load_env
 from .providers import ProviderError, make_provider
 from .providers.base import Provider
 from .sandbox.base import Executor
@@ -28,14 +30,33 @@ from .tools import Tool, ToolContext, default_tools
 from .ui import RichRenderer
 
 
+PROVIDERS = ["anthropic", "openrouter", "openai", "ollama"]
+
+
+def _add_data_option(p: argparse.ArgumentParser) -> None:
+    p.add_argument("--data-collection", default="deny", choices=["deny", "allow"],
+                   help="openrouter: may the host store prompts or train on them? (default deny; "
+                        "free models often need allow)")
+
+
+def _provider_kwargs(args: argparse.Namespace) -> dict[str, Any]:
+    if args.provider == "anthropic":
+        return {"effort": args.effort}
+    if args.provider == "openrouter":
+        return {"effort": args.effort, "data_collection": args.data_collection}
+    return {"base_url": args.base_url} if args.base_url else {}
+
+
 def add_agent_options(p: argparse.ArgumentParser) -> None:
     """Options shared by `forge run` and the TUI."""
     p.add_argument("--repo", default=".", help="repository root (default: current directory)")
-    p.add_argument("--provider", default="anthropic", choices=["anthropic", "openai", "ollama"])
-    p.add_argument("--model", default=None, help="model id (default: claude-sonnet-5-5 for anthropic)")
+    p.add_argument("--provider", default="anthropic", choices=PROVIDERS)
+    p.add_argument("--model", default=None, help="model id (default: claude-sonnet-5-5 for anthropic, "
+                        "anthropic/claude-haiku-5.5 for openrouter)")
     p.add_argument("--base-url", default=None, help="endpoint for the OpenAI-compatible provider")
     p.add_argument("--effort", default="medium", choices=["low", "medium", "high", "xhigh", "max"],
-                   help="Anthropic effort level")
+                   help="how much the model thinks (anthropic and openrouter)")
+    _add_data_option(p)
     p.add_argument("--mode", default=None, choices=[m.value for m in Mode],
                    help="ask: confirm edits and commands; auto-edit: confirm commands; auto: allow all "
                         "in the sandbox (policy rules still ask). Default from config, else ask")
@@ -110,10 +131,11 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def _add_bench_agent_options(p: argparse.ArgumentParser) -> None:
-    p.add_argument("--provider", default="anthropic", choices=["anthropic", "openai", "ollama"])
+    p.add_argument("--provider", default="anthropic", choices=PROVIDERS)
     p.add_argument("--model", default=None)
     p.add_argument("--base-url", default=None)
     p.add_argument("--effort", default="medium", choices=["low", "medium", "high", "xhigh", "max"])
+    _add_data_option(p)
     p.add_argument("--sandbox", default="docker", choices=["docker", "none"])
     p.add_argument("--image", default=None)
     p.add_argument("--max-turns", type=int, default=40)
@@ -223,13 +245,8 @@ def prepare(args: argparse.Namespace, console: Console) -> Workspace:
     root = Path(args.repo).resolve()
     if not root.is_dir():
         raise SetupError(f"{root} is not a directory")
-    kwargs = {}
-    if args.provider == "anthropic":
-        kwargs["effort"] = args.effort
-    elif args.base_url:
-        kwargs["base_url"] = args.base_url
     try:
-        provider = make_provider(args.provider, args.model, **kwargs)
+        provider = make_provider(args.provider, args.model, **_provider_kwargs(args))
         policy = load_policy(root, mode=args.mode)
     except (ValueError, OSError) as e:
         raise SetupError(str(e)) from None
@@ -401,14 +418,14 @@ def _bench_solver(args: argparse.Namespace):
     """The agent solver for `forge bench run|swebench`, or None after a refusal."""
     from .bench.runner import AgentSolver
 
-    kwargs: dict[str, Any] = {}
-    if args.provider == "anthropic":
-        kwargs["effort"] = args.effort
-    elif args.base_url:
-        kwargs["base_url"] = args.base_url
-    probe = make_provider(args.provider, args.model, **kwargs)  # fail early on bad options
+    kwargs = _provider_kwargs(args)
+    try:
+        probe = make_provider(args.provider, args.model, **kwargs)  # fail early on bad options
+    except ValueError as e:
+        print(f"forge: {e}", file=sys.stderr)
+        raise SystemExit(2) from None
     solver = AgentSolver(lambda: make_provider(args.provider, args.model, **kwargs),
-                         effort=args.effort if args.provider == "anthropic" else "", max_turns=args.max_turns,
+                         effort=kwargs.get("effort", ""), max_turns=args.max_turns,
                          budget=args.context_budget, compact_at=args.compact_at, web=args.web)
     return solver, probe.name, probe.model
 
@@ -422,6 +439,11 @@ def _confirm_paid(args: argparse.Namespace, provider: str, runs: int) -> bool:
         return False
     return Confirm.ask(f"This calls the {provider} API for {runs} agent run(s), which costs money. Continue?",
                        default=False)
+
+
+def _dir_name(label: str) -> str:
+    """OpenRouter model ids contain / and :, which cannot be part of a folder name."""
+    return re.sub(r"[^\w.+-]+", "_", label)
 
 
 def cmd_bench(args: argparse.Namespace) -> int:
@@ -473,7 +495,7 @@ def cmd_bench(args: argparse.Namespace) -> int:
     else:
         solver = OracleSolver() if args.solver == "oracle" else NullSolver()
     label = args.label or (f"{model}-{effort}".strip("-") if args.solver == "agent" else args.solver)
-    out = Path(args.out) if args.out else Path("bench-results") / f"{time.strftime('%Y%m%d-%H%M%S')}-{label}"
+    out = Path(args.out) if args.out else Path("bench-results") / f"{time.strftime('%Y%m%d-%H%M%S')}-{_dir_name(label)}"
 
     def progress(r) -> None:
         mark = "[green]solved[/]" if r.resolved else "[red]failed[/]"
@@ -496,6 +518,7 @@ def main(argv: list[str] | None = None) -> int:
     if not argv or (argv[0] not in commands and argv[0] not in ("-h", "--help")):
         argv = ["tui", *argv]  # plain `forge [options]` opens the TUI
     args = parser.parse_args(argv)
+    load_env()
     return commands[args.command](args)
 
 
