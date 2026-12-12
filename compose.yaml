@@ -1,29 +1,12 @@
 # docker compose up --build   ->  http://localhost:8095
 name: forge
 services:
-  db:
-    image: postgres:17-alpine
-    environment:
-      POSTGRES_USER: forge
-      POSTGRES_DB: forge
-      # Only reachable from the web container: the port is not published.
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-forge-lokal}
-    volumes:
-      - db-data:/var/lib/postgresql/data
-    healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U forge -d forge -h 127.0.0.1"]
-      interval: 2s
-      timeout: 3s
-      retries: 30
-    restart: unless-stopped
-
   web:
     build: .
     environment:
-      DATABASE_URL: postgresql://forge:${POSTGRES_PASSWORD:-forge-lokal}@db:5432/forge
-    depends_on:
-      db:
-        condition: service_healthy
+      FORGE_DB: /data/forge.db
+    volumes:
+      - ./data:/data # the database is a file in the project, not a Docker volume
     ports:
       - "127.0.0.1:${FORGE_PORT:-8095}:8080" # this machine only
     healthcheck:
@@ -42,6 +25,3 @@ services:
     pids_limit: 256
     mem_limit: 512m
     restart: unless-stopped
-
-volumes:
-  db-data:

@@ -16,7 +16,7 @@ kontrolleret, men den er endnu ikke kørt med en rigtig model (se [Resultater](#
 | 4 | Sessioner i SQLite: genoptag og fortryd | ✅ (bygget ud fra arkitekturen) |
 | 5 | TUI (textual) og `fetch_url` | ✅ (bygget ud fra arkitekturen) |
 | 6 | Benchmark: indbygget suite, rapport, SWE-bench-forudsigelser | ✅ bygget ud fra arkitekturen, kun kørt én gang med en gratis model |
-| 7 | Læringsside: React, FastAPI og PostgreSQL i Docker | ✅ |
+| 7 | Læringsside: React og FastAPI i Docker, data i en SQLite-fil | ✅ |
 
 ## Se, hvordan forge virker
 
@@ -36,7 +36,7 @@ Terminalversionen, som løser rigtige opgaver:
 ```bash
 git clone https://github.com/KristianMeier/forge-coding-agent && cd forge-coding-agent
 uv sync
-uv run pytest -q                      # 243 tests, ingen nøgle eller netværk nødvendig
+uv run pytest -q                      # 246 tests, ingen nøgle eller netværk nødvendig
 cp .env.example .env                  # sæt OPENROUTER_API_KEY (eller ANTHROPIC_API_KEY, eller kør `ant auth login`)
 # Docker skal køre (standard-sandbox). Uden Docker: tilføj --sandbox none (ingen isolation).
 # Uden --provider openrouter bruger forge Anthropic direkte.
@@ -52,7 +52,7 @@ forsøg pr. opgave er for lidt til en løsningsrate. Sammenligningen af betalte 
 
 | Måling | Resultat | Målt? |
 |---|---|---|
-| Tests i alt | **242 bestået, 0 fejlet, 1 sprunget over** (den betalte live-test) | ✅ målt 2026-12-12 (Docker genstartede under en tidligere kørsel og gav 3 fejl, se nedenfor) |
+| Tests i alt | **245 bestået, 0 fejlet, 1 sprunget over** (den betalte live-test) | ✅ målt 2026-12-12 (Docker genstartede under en tidligere kørsel og gav 3 fejl, se nedenfor) |
 | Den indbyggede suite med en gratis model (`meta/muse-ember-1.1:free` via OpenRouter), ét forsøg pr. opgave | **7 / 8 løst**, 0 dollars | ✅ målt 2026-12-12. Tre forsøg blev stoppet af modellens hastighedsgrænse: to nåede at løse opgaven først, ét gjorde ikke |
 | Farlige kommandoer fanget af politik-laget (git push, rm -rf, pakkeinstallation, netværk) | **26 / 26** | ✅ målt |
 | Falske positiver på harmløse kommandoer | **0 / 14** | ✅ målt |
@@ -110,21 +110,26 @@ kommando tager de samme flag (undtagen `-v`) og åbner TUI'en.
 
 ## Læringssiden
 
-To containere, beskrevet i `compose.yaml`:
+Én container, beskrevet i `compose.yaml`, og én databasefil i projektet:
 
 ```
-browser ── http://localhost:8095 ──> web (FastAPI + færdigbygget React) ──> db (PostgreSQL)
+browser ── http://localhost:8095 ──> web (FastAPI + færdigbygget React) ──> data/forge.db (SQLite)
 ```
 
 - **Det er optagelser af rigtige kørsler.** Kun modellens svar er skrevet på forhånd (`web/demos.py`). Agent-løkken,
   reglerne, værktøjerne, testkørslerne, `git push` og ændringerne er forges egen kode (`web/recorder.py`).
   Første gang containeren starter, bliver de fire gennemgange kørt og gemt. Det sker igen, når koden ændrer sig.
+- **Data ligger i projektet, ikke i Docker.** `data/forge.db` er med i git. Du kan slette alt i Docker uden at miste
+  noget, og filen følger med til dine andre computere.
+- **Flere computere:** kør `git pull`, før du starter, og commit og push `data/forge.db`, når du er færdig. Git kan ikke
+  flette to udgaver af filen. Får du en konflikt, så vælg den ene: `git checkout --ours data/forge.db` eller `--theirs`.
+- **Det, du skriver i "Prøv reglerne", ligger i filen** og bliver offentligt, hvis du pusher den. "Ryd listen" sletter det helt
+  fra filen, men ikke fra tidligere commits.
 - **Tabeller:** `demos`, `runs` (én pr. svar, du kan give) og `steps`. `policy_checks` husker de seneste
-  forsøg i "Prøv reglerne". Skemaet ligger i `web/schema.sql`. Data overlever en genstart;
-  `docker compose down -v` sletter dem.
+  forsøg i "Prøv reglerne". Skemaet ligger i `web/schema.sql`.
 - **"Prøv reglerne" kører aldrig noget.** Den spørger den samme `Policy`-klasse, som terminalen bruger.
 - **Koden på siden** hentes fra den installerede pakke, så den altid passer til det, der kører.
-- **Låst ned:** siden kan kun nås fra din egen maskine, databasen har ingen åben port, og web-containeren kører
+- **Låst ned:** siden kan kun nås fra din egen maskine, og web-containeren kører
   uden root, med skrivebeskyttet filsystem. Gennemgangenes kommandoer kører i web-containeren selv og ikke i en
   container pr. kørsel som i terminalen.
 - Port optaget? Sæt `FORGE_PORT` i `.env`.
@@ -399,7 +404,7 @@ lokalt git-spejl, så ingen test henter noget fra GitHub.
 tilbage, fejl midt i et svar og indlæsning af `.env`. Testene kan aldrig se din egen nøgle.
 
 `test_learning_site.py` optager gennemgangene og tjekker, at forklaringerne passer til det, der faktisk sker. API'et
-testes mod en rigtig PostgreSQL i Docker. Frontendens logik har sine egne tests: `cd frontend && npm test`.
+testes mod en rigtig SQLite-fil. Frontendens logik har sine egne tests: `cd frontend && npm test`.
 
 ## Hvad gik galt
 

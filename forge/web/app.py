@@ -40,15 +40,14 @@ class Check(BaseModel):
         return v
 
 
-def create_app(dsn: str, dist: Path | None = None, python: str = "python", demo_dir: Path | None = None) -> FastAPI:
-    store = Store(dsn)
+def create_app(database: Path | str, dist: Path | None = None, python: str = "python", demo_dir: Path | None = None) -> FastAPI:
+    store = Store(database)
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
         store.open()
         store.seed(demo_dir, python)
         yield
-        store.close()
 
     app = FastAPI(title="forge", docs_url="/api/docs", openapi_url="/api/openapi.json", redoc_url=None,
                   lifespan=lifespan)
@@ -106,4 +105,4 @@ def create_app(dsn: str, dist: Path | None = None, python: str = "python", demo_
 def from_env() -> FastAPI:
     """uvicorn --factory forge.web.app:from_env"""
     dist = os.environ.get("FORGE_WEB_DIST")
-    return create_app(os.environ["DATABASE_URL"], Path(dist) if dist else None)
+    return create_app(os.environ.get("FORGE_DB", "data/forge.db"), Path(dist) if dist else None)

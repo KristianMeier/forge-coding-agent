@@ -1,16 +1,12 @@
-"""The learning site: recordings, code excerpts and (against a real PostgreSQL) the API."""
+"""The learning site: recordings, code excerpts, the database and the API."""
 
 from __future__ import annotations
 
 import shutil
-import subprocess
-import time
-import uuid
 
 import pytest
 
 from conftest import PY
-from forge.sandbox.docker import docker_available
 from forge.web.code import REFS, excerpt
 from forge.web.demos import DEMOS
 from forge.web.recorder import record
@@ -93,41 +89,23 @@ def test_every_step_points_at_known_code(tmp_path):
 
 # -- API and database -----------------------------------------------------------------
 @pytest.fixture(scope="module")
-def dsn():
-    if not docker_available():
-        pytest.skip("Docker is not running")
-    name = f"forge-test-db-{uuid.uuid4().hex[:8]}"
-    subprocess.run(["docker", "run", "-d", "--rm", "--name", name, "-e", "POSTGRES_PASSWORD=test",
-                    "-p", "127.0.0.1::5432", "postgres:17-alpine"], check=True, capture_output=True, timeout=300)
-    try:
-        out = subprocess.run(["docker", "port", name, "5432"], check=True, capture_output=True, text=True).stdout
-        url = f"postgresql://postgres:test@{out.split()[0]}/postgres"
-        import psycopg
-
-        for _ in range(60):
-            try:
-                psycopg.connect(url, connect_timeout=2).close()
-                break
-            except psycopg.OperationalError:
-                time.sleep(0.5)
-        yield url
-    finally:
-        subprocess.run(["docker", "rm", "-f", name], capture_output=True)
+def database(tmp_path_factory):
+    return tmp_path_factory.mktemp("data") / "new-folder" / "forge.db"
 
 
 @pytest.fixture(scope="module")
-def client(dsn, tmp_path_factory):
+def client(database, tmp_path_factory):
     from fastapi.testclient import TestClient
 
     from forge.web.app import create_app
 
     dist = tmp_path_factory.mktemp("dist")
     (dist / "index.html").write_text("<title>forge</title>")
-    with TestClient(create_app(dsn, dist, PY, tmp_path_factory.mktemp("demo"))) as c:
+    with TestClient(create_app(database, dist, PY, tmp_path_factory.mktemp("demo"))) as c:
         yield c
 
 
-@pytest.mark.docker
+@needs_git
 def test_api_serves_the_recordings(client):
     assert client.get("/api/health").json() == {"status": "ok"}
     demos = client.get("/api/demos").json()
@@ -142,7 +120,7 @@ def test_api_serves_the_recordings(client):
     assert page.status_code == 200 and "default-src 'self'" in page.headers["content-security-policy"]
 
 
-@pytest.mark.docker
+@needs_git
 def test_playground_gives_the_real_verdict_and_remembers_it(client):
     def check(tool, value, mode):
         return client.post("/api/policy/checks", json={"tool": tool, "value": value, "mode": mode})
@@ -160,16 +138,41 @@ def test_playground_gives_the_real_verdict_and_remembers_it(client):
     assert client.get("/api/policy/checks").json() == []
 
 
-@pytest.mark.docker
-def test_seeding_is_skipped_until_the_code_changes(client, dsn, tmp_path, monkeypatch):
+@needs_git
+def test_seeding_is_skipped_until_the_code_changes(client, database, tmp_path, monkeypatch):
     from forge.web import store as store_module
 
-    s = store_module.Store(dsn)
+    s = store_module.Store(database)
     s.open()
-    try:
-        assert s.seed(tmp_path, PY) is False
-        monkeypatch.setattr(store_module, "fingerprint", lambda: "new code")
-        assert s.seed(tmp_path, PY) is True
-        assert len(s.demos()) == len(DEMOS)  # replaced, not duplicated
-    finally:
-        s.close()
+    client.post("/api/policy/checks", json={"tool": "bash", "value": "ls", "mode": "auto"})
+    assert s.seed(tmp_path, PY) is False
+    monkeypatch.setattr(store_module, "fingerprint", lambda: "new code")
+    assert s.seed(tmp_path, PY) is True
+    assert len(s.demos()) == len(DEMOS)  # replaced, not duplicated
+    assert [c["value"] for c in s.checks()] == ["ls"]  # the visitor's own data stays
+    with s._db() as db:  # and no steps are left behind from the old recordings
+        assert db.execute("SELECT count(*) AS n FROM steps WHERE run_id NOT IN (SELECT id FROM runs)").fetchone()["n"] == 0
+
+
+@needs_git
+def test_the_database_is_one_file_that_can_be_committed(client, database):
+    client.post("/api/policy/checks", json={"tool": "bash", "value": "ls", "mode": "auto"})
+    assert [p.name for p in database.parent.iterdir()] == ["forge.db"]
+
+
+@needs_git
+def test_cleared_attempts_are_gone_from_the_file(client, database):
+    client.post("/api/policy/checks", json={"tool": "bash", "value": "echo noget-privat", "mode": "auto"})
+    assert b"noget-privat" in database.read_bytes()
+    client.delete("/api/policy/checks")
+    assert b"noget-privat" not in database.read_bytes()
+
+
+def test_fingerprint_ignores_windows_line_endings(tmp_path, monkeypatch):
+    from forge.web import store as store_module
+
+    monkeypatch.setattr(store_module, "PACKAGE", tmp_path)
+    (tmp_path / "a.py").write_bytes(b"x = 1\n")
+    unix = store_module.fingerprint()
+    (tmp_path / "a.py").write_bytes(b"x = 1\r\n")
+    assert store_module.fingerprint() == unix

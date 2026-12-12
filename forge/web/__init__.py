@@ -1,1 +1,1 @@
-"""The learning site: recorded runs of the real agent loop, kept in PostgreSQL."""
+"""The learning site: recorded runs of the real agent loop, kept in SQLite."""

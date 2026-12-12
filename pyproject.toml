@@ -14,7 +14,7 @@ dependencies = [
 
 [project.optional-dependencies]
 # The learning site (docker compose up). Not needed for the terminal version.
-web = ["fastapi>=0.167", "uvicorn>=0.56", "psycopg[binary,pool]>=3.3"]
+web = ["fastapi>=0.167", "uvicorn>=0.56"]
 
 [project.scripts]
 forge = "forge.cli:main"
