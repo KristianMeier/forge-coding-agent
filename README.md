@@ -4,7 +4,9 @@
 et politik-lag, bygget til at blive målt på en benchmark og ikke kun demonstreret.**
 
 Målet er, at README'en skal vise, hvilke designvalg der flyttede tallene. Benchmarken er bygget og
-kontrolleret, men den er endnu ikke kørt med en rigtig model (se [Resultater](#resultater)).
+kontrolleret, men den er kun kørt én gang med en gratis model (se [Resultater](#resultater)).
+
+Skal du fortsætte arbejdet? Start med [HANDOVER.md](HANDOVER.md).
 
 ## Status
 
